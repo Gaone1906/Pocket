@@ -354,7 +354,7 @@ final class RollinBar: ObservableObject {
         host.autoresizingMask = [.width, .height]
         button.addSubview(host)
         self.item = item
-        DispatchQueue.main.async { [weak self] in self?.measure() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.measure() }
         note("rollin shown height=\(Int(button.bounds.height))")
         return item
     }
@@ -558,7 +558,7 @@ struct RollinBarView: View {
         }
         .frame(width: bar.room, height: 22, alignment: .topLeading)
         .animation(still ? nil : .timingCurve(0.3, 0.9, 0.3, 1, duration: 0.45), value: bar.spots)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .trailing)
     }
 
     @ViewBuilder func content(_ kind: RollinSpot.Kind) -> some View {

@@ -3,6 +3,9 @@ set -euo pipefail
 root=${0:A:h:h}
 app="${POCKET_APP_DIR:-$HOME/Applications}/Pocket.app"
 identity="${POCKET_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ { print $2; exit }')}"
+if [[ -z "$identity" ]] && security find-identity -p codesigning 2>/dev/null | grep -q '"Pocket Local Signing"'; then
+  identity="Pocket Local Signing"
+fi
 identity="${identity:--}"
 cd "$root"
 echo "building pocket"
