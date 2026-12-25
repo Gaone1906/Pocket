@@ -18,6 +18,7 @@ func makeApp(_ spec: AppSpec) -> PocketApp? {
     case "downloader": return DownloaderApp(spec: spec)
     case "stats": return StatsApp(spec: spec)
     case "scratchpad": return ScratchpadApp(spec: spec)
+    case "warp": return WarpApp(spec: spec)
     case "rollin": return RollinApp(spec: spec)
     default: return nil
     }

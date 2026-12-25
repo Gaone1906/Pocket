@@ -22,7 +22,7 @@ final class TrayApp: PocketApp {
 
     override func makeContent() -> NSView {
         let view = TrayView(layout: Layout.shared, themes: BoardThemeStore.shared, open: { [weak self] id in
-            self?.hide(reason: "switched")
+            if AppDelegate.shared.app(id)?.keepsDropdownOpen != true { self?.hide(reason: "switched") }
             AppDelegate.shared.open(id, source: "dropdown")
         }, fit: { [weak self] wanted in
             self?.fit(wanted)
@@ -36,9 +36,14 @@ final class TrayApp: PocketApp {
     }
 
     override func show(anchor: NSStatusItem?, source: String) {
+        Layout.shared.syncAvailability()
         let panel = self.panel
         panel.setFrame(NSRect(origin: panel.frame.origin, size: NSSize(width: TrayView.width, height: clamp(height))), display: false)
         super.show(anchor: anchor, source: source)
+    }
+
+    override func didShow() {
+        if Layout.shared.enabled.contains("warp") { WarpStore.shared.refresh() }
     }
 
     func clamp(_ wanted: CGFloat) -> CGFloat {
@@ -356,22 +361,27 @@ struct AppTile: View {
     @ObservedObject var layout: Layout
     let id: String
     let open: (String) -> Void
+    @ObservedObject private var warp = WarpStore.shared
     @State private var hovering = false
+
+    var isWarp: Bool { id == "warp" }
+    var lit: Bool { isWarp && warp.state == .on }
 
     var body: some View {
         VStack(spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(hovering ? Board.accent.opacity(0.22) : Board.theme.pill)
+                    .fill(lit ? Color.orange : hovering ? Board.accent.opacity(0.22) : Board.theme.pill)
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(hovering ? Board.accent.opacity(0.6) : Board.line.opacity(0.6), lineWidth: 1)
                 AppGlyph(id: id)
-                    .foregroundStyle(hovering ? Board.accentInk : Board.ink)
+                    .foregroundStyle(lit ? Color.white : hovering ? Board.accentInk : Board.ink)
+                    .opacity(isWarp && warp.state.changing ? 0.4 : 1)
                     .frame(width: 25, height: 25)
             }
             .frame(width: 42, height: 42)
             .scaleEffect(hovering ? 1.06 : 1)
-            Text(spec(id)?.name ?? id)
+            Text(isWarp ? warp.state.label : spec(id)?.name ?? id)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(Board.ink)
                 .lineLimit(1)
@@ -386,7 +396,7 @@ struct AppTile: View {
             AppGlyph(id: id).frame(width: 28, height: 28)
         }
         .contextMenu { MoveMenu(layout: layout, id: id) }
-        .help(spec(id)?.summary ?? "")
+        .help(isWarp ? warp.help : spec(id)?.summary ?? "")
     }
 }
 

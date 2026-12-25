@@ -24,6 +24,7 @@ class PocketApp: NSObject, NSWindowDelegate {
     var defaultSize: NSSize { NSSize(width: 460, height: 680) }
     var minSize: NSSize { NSSize(width: 360, height: 420) }
     var resizable: Bool { true }
+    var keepsDropdownOpen: Bool { false }
     var isShown: Bool { panelIfLoaded?.isVisible == true }
 
     func makeContent() -> NSView { NSView() }

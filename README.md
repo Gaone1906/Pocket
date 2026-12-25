@@ -18,6 +18,7 @@ Small apps that live in the macOS menu bar. Click an icon and the app drops down
 | Downloader | Paste a link and aria2 downloads it, with the percentage in the menu bar |
 | System Stats | CPU, memory, disk, network and battery at a glance |
 | Matinee | Hunts District movie tickets and holds seats for you |
+| WARP | Turns Cloudflare WARP on or off with one click (needs the Cloudflare WARP app) |
 | Preparo | Opens Preparo, the local exam practice app at http://localhost:8960, in Ardia (or the default browser if Ardia is missing) |
 
 ## For agents and contributors

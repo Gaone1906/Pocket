@@ -1,9 +1,10 @@
 import AppKit
 import Carbon
+import Combine
 import ServiceManagement
 import SwiftUI
 
-private let firstRunTray: Set<String> = ["calendar", "todo", "pomodoro", "calculator", "stats"]
+private let firstRunTray: Set<String> = ["calendar", "todo", "pomodoro", "calculator", "stats", "warp"]
 
 private func shortcutHint() -> String {
     let parts = catalog.compactMap { app in Layout.shared.shortcuts[app.id].map { "\($0.display) \(app.name)" } }
@@ -18,11 +19,12 @@ private final class SetupModel: ObservableObject {
     @Published var loginItem = SMAppService.mainApp.status == .enabled
     @Published var loginStatus = SetupModel.describe(SMAppService.mainApp.status)
     var onDone: () -> Void = {}
+    private var installs: AnyCancellable?
 
     init() {
         let layout = Layout.shared
         let firstRun = layout.enabled.isEmpty
-        for app in catalog {
+        for app in availableApps {
             if layout.inBar(app.id) {
                 picks[app.id] = .bar
             } else if layout.tray.contains(app.id) {
@@ -30,6 +32,10 @@ private final class SetupModel: ObservableObject {
             } else if firstRun && firstRunTray.contains(app.id) {
                 picks[app.id] = .tray
             }
+        }
+        installs = WarpInstaller.shared.$phase.dropFirst().sink { [weak self] phase in
+            guard let self, phase == .done, picks["warp"] == nil else { return }
+            picks["warp"] = .tray
         }
     }
 
@@ -57,7 +63,7 @@ private final class SetupModel: ObservableObject {
 
     func apply() {
         let layout = Layout.shared
-        let chosen = catalog.map(\.id).filter { picks[$0] != nil }
+        let chosen = availableApps.map(\.id).filter { picks[$0] != nil }
         func group(_ placement: Placement, existing: [String]) -> [String] {
             let members = chosen.filter { picks[$0] == placement }
             let kept = existing.filter(members.contains)
@@ -119,6 +125,36 @@ private struct AppRow: View {
             Toggle("", isOn: enabled).toggleStyle(.switch).labelsHidden()
         }
         .padding(.vertical, 6)
+    }
+}
+
+private struct WarpInstallRow: View {
+    let app: AppSpec
+    @ObservedObject var installer: WarpInstaller
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AppBadge(app: app)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.name).font(.headline)
+                Text(app.summary).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                Text(installer.phase.label).font(.caption).foregroundColor(failed ? .red : .secondary).lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            if case .downloading(let part) = installer.phase {
+                ProgressView(value: part).frame(width: 120)
+            } else if installer.phase.busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button(failed ? "Try again" : "Install") { installer.install() }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    var failed: Bool {
+        if case .failed = installer.phase { return true }
+        return false
     }
 }
 
@@ -210,6 +246,7 @@ private struct AppBadge: View {
 private struct ChooseStep: View {
     @ObservedObject var model: SetupModel
     @ObservedObject var layout = Layout.shared
+    @ObservedObject var installer = WarpInstaller.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -218,7 +255,11 @@ private struct ChooseStep: View {
                     GroupBox {
                         VStack(spacing: 0) {
                             ForEach(Array(catalog.enumerated()), id: \.element.id) { index, app in
-                                AppRow(app: app, model: model)
+                                if app.available {
+                                    AppRow(app: app, model: model)
+                                } else {
+                                    WarpInstallRow(app: app, installer: installer)
+                                }
                                 if index < catalog.count - 1 { Divider() }
                             }
                         }
