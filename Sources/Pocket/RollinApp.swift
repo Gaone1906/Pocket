@@ -26,14 +26,46 @@ struct RollinMessage: Identifiable {
     let at: Date
 }
 
+struct RollinLine: Identifiable, Equatable {
+    let id: String
+    let text: String
+    let mine: Bool
+    let at: Date
+    var who = ""
+
+    init(id: String = UUID().uuidString, text: String, mine: Bool, at: Date, who: String = "") {
+        self.id = id
+        self.text = text
+        self.mine = mine
+        self.at = at
+        self.who = who
+    }
+
+    init?(raw: [String: Any]) {
+        guard let id = raw["id"] as? String, let text = raw["text"] as? String, let mine = raw["mine"] as? Bool, let at = raw["at"] as? Double else { return nil }
+        self.init(id: id, text: text, mine: mine, at: Date(timeIntervalSince1970: at), who: raw["who"] as? String ?? "")
+    }
+}
+
 struct RollinThread: Identifiable {
     let id: String
     let feed: RollinFeed
     let name: String
     var messages: [RollinMessage]
+    var tag = ""
+    var unread = 0
+    var recalled: [RollinLine] = []
+
+    var lines: [RollinLine] {
+        recalled.isEmpty ? messages.map { RollinLine(id: $0.id.uuidString, text: $0.text, mine: false, at: $0.at) } : recalled
+    }
+
+    static func chat(in tag: String) -> String? {
+        guard let range = tag.range(of: #"(?<=(true|false)_)[^_]+@[^_]+"#, options: .regularExpression) else { return tag.contains("@") ? tag : nil }
+        return String(tag[range])
+    }
 
     var latest: String { RollinStore.flatten(messages.last?.text ?? "", limit: 160) }
-    var count: String { messages.count == 1 ? "1 message" : "\(messages.count) messages" }
     var initial: String? { name.first(where: \.isLetter).map { String($0).uppercased() } }
 
     var tint: Color {
@@ -93,7 +125,7 @@ final class RollinStore: ObservableObject {
         note("rollin detached")
     }
 
-    func push(_ feed: String, title: String, body: String) {
+    func push(_ feed: String, title: String, body: String, tag: String = "") {
         guard wants(feed), let source = RollinFeed.find(feed) else { return }
         let title = RollinStore.flatten(title, limit: 60)
         let body = String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(6000))
@@ -103,11 +135,18 @@ final class RollinStore: ObservableObject {
         recent = recent.filter { now.timeIntervalSince($0.value) < 10 }
         if recent[key] != nil { return note("rollin skipped feed=\(feed) cause=repeat within 10s") }
         recent[key] = now
-        show(source, title: title, body: body)
+        show(source, title: title, body: body, tag: tag)
     }
 
-    func show(_ feed: RollinFeed, title: String, body: String) {
-        if feed.id == "otp" { bar.add(code: body) } else { bar.add(feed: feed, name: title.isEmpty ? feed.name : title, text: body) }
+    func show(_ feed: RollinFeed, title: String, body: String, tag: String = "") {
+        if feed.id == "otp" { bar.add(code: body) } else { bar.add(feed: feed, name: title.isEmpty ? feed.name : title, text: body, tag: tag) }
+    }
+
+    func recall(_ thread: RollinThread) {
+        guard !thread.tag.isEmpty, let app = AppDelegate.shared.app(thread.feed.id) as? WebApp else { return }
+        app.recall(tag: thread.tag, count: min(max(5, thread.messages.count), 30)) { [weak self] lines, unread in
+            self?.bar.fill(thread.id, lines: lines, unread: unread)
+        }
     }
 
     func sample() {
@@ -123,6 +162,11 @@ final class RollinStore: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                 guard let self, self.wants(id), let feed = RollinFeed.find(id) else { return }
                 self.show(feed, title: title, body: body)
+                guard title == "Rohan" else { return }
+                let now = Date()
+                let news = (self.bar.threads.first { $0.id == "whatsapp|Rohan" }?.messages ?? []).map { RollinLine(id: $0.id.uuidString, text: $0.text, mine: false, at: $0.at) }
+                self.bar.fill("whatsapp|Rohan", lines: [RollinLine(id: "a", text: "Movie on Sunday?", mine: false, at: now.addingTimeInterval(-7500)),
+                                                       RollinLine(id: "b", text: "Yes! Can you book it?", mine: true, at: now.addingTimeInterval(-7400))] + news, unread: news.count)
             }
         }
         note("rollin sample shown")
@@ -223,14 +267,27 @@ final class RollinBar: ObservableObject {
         note("rollin code shown digits=\(value.count)")
     }
 
-    func add(feed: RollinFeed, name: String, text: String) {
-        let id = "\(feed.id)|\(name)"
+    func fill(_ id: String, lines: [RollinLine], unread: Int) {
+        guard let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        guard threads[index].recalled != lines || threads[index].unread != unread else { return }
+        threads[index].recalled = lines
+        threads[index].unread = unread
+        if cardIds.contains(id) { layoutCard() }
+    }
+
+    func add(feed: RollinFeed, name: String, text: String, tag: String = "") {
+        let id = "\(feed.id)|\(RollinThread.chat(in: tag) ?? name)"
         let message = RollinMessage(text: text, at: Date())
         if let index = threads.firstIndex(where: { $0.id == id }) {
             threads[index].messages.append(message)
             if threads[index].messages.count > 200 { threads[index].messages.removeFirst() }
         } else {
             threads.append(RollinThread(id: id, feed: feed, name: name, messages: [message]))
+        }
+        if let index = threads.firstIndex(where: { $0.id == id }) {
+            threads[index].tag = tag
+            if !threads[index].recalled.isEmpty { threads[index].recalled.append(RollinLine(id: message.id.uuidString, text: text, mine: false, at: message.at)) }
+            RollinStore.shared.recall(threads[index])
         }
         note("rollin message feed=\(feed.id) chars=\(text.count) inThread=\(threads.first { $0.id == id }?.messages.count ?? 0) threads=\(threads.count) waiting=\(waiting.count)")
         if cardIds.contains(id) {
@@ -386,6 +443,7 @@ final class RollinBar: ObservableObject {
         if let live, ids.contains(live) { advance() }
         layoutCard()
         watchClicks()
+        threads.filter { ids.contains($0.id) }.forEach(RollinStore.shared.recall)
         note("rollin card opened threads=\(ids.count) messages=\(threads.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.messages.count })")
     }
 
@@ -538,6 +596,38 @@ struct RollinCard: View {
     let scrolls: Bool
     let dismiss: (String) -> Void
 
+    struct Row: Identifiable {
+        let line: RollinLine
+        let stamp: String?
+        let fresh: Bool
+        let opens: Bool
+        let closes: Bool
+        var id: String { line.id }
+    }
+
+    static func stamp(_ date: Date, calendar: Calendar = .current) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDateInToday(date) { return time }
+        if calendar.isDateInYesterday(date) { return "Yesterday \(time)" }
+        return "\(date.formatted(.dateTime.day().month(.abbreviated))), \(time)"
+    }
+
+    static func rows(_ thread: RollinThread) -> [Row] {
+        let lines = thread.lines
+        let theirs = lines.indices.filter { !lines[$0].mine }
+        let first = thread.unread > 0 && thread.unread < theirs.count ? theirs[theirs.count - thread.unread] : 0
+        func breaks(_ index: Int) -> Bool {
+            index == 0 || lines[index].at.timeIntervalSince(lines[index - 1].at) >= 900
+        }
+        func splits(_ index: Int) -> Bool {
+            breaks(index) || index == first || lines[index].mine != lines[index - 1].mine || lines[index].who != lines[index - 1].who
+        }
+        return lines.indices.map { index in
+            Row(line: lines[index], stamp: breaks(index) ? stamp(lines[index].at) : nil, fresh: index == first && index > 0,
+                opens: splits(index), closes: index == lines.count - 1 || splits(index + 1))
+        }
+    }
+
     var body: some View {
         Group {
             if scrolls {
@@ -548,8 +638,8 @@ struct RollinCard: View {
         }
         .frame(width: RollinCard.width)
         .background(theme.backdrop)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(theme.line, lineWidth: 1))
         .environment(\.colorScheme, theme.colorScheme)
     }
 
@@ -564,43 +654,65 @@ struct RollinCard: View {
     }
 
     func section(_ thread: RollinThread) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 RollinAvatar(letter: thread.initial, tint: thread.tint)
                 Text(thread.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
                 Spacer(minLength: 8)
-                Text(thread.count).font(.system(size: 11)).foregroundStyle(theme.muted).fixedSize()
-            }
-            ForEach(thread.messages) { message in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(message.text.isEmpty ? "New message" : message.text)
-                        .font(.system(size: 13))
-                        .foregroundStyle(theme.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(message.at, format: .dateTime.hour().minute())
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.muted)
-                        .fixedSize()
-                }
-            }
-            HStack {
-                Spacer()
                 Button { dismiss(thread.id) } label: {
                     Text("Dismiss")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.accentInkStyle)
-                        .padding(.horizontal, 14)
-                        .frame(height: 26)
+                        .padding(.horizontal, 12)
+                        .frame(height: 24)
                         .background(Capsule().fill(theme.accent.opacity(theme.isDark ? 0.2 : 0.16)))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
+            ForEach(RollinCard.rows(thread)) { row in bubble(row) }
         }
         .padding(14)
+    }
+
+    @ViewBuilder func bubble(_ row: Row) -> some View {
+        let mine = row.line.mine
+        if row.fresh {
+            HStack(spacing: 8) {
+                Rectangle().fill(theme.line).frame(height: 1)
+                Text("New").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accentInkStyle)
+                Rectangle().fill(theme.line).frame(height: 1)
+            }
+            .padding(.top, 12)
+        }
+        if let stamp = row.stamp {
+            Text(stamp)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.muted)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
+        }
+        VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+            if row.opens, !mine, !row.line.who.isEmpty {
+                Text(row.line.who).font(.system(size: 11)).foregroundStyle(theme.muted).lineLimit(1).padding(.leading, 11)
+            }
+            Text(row.line.text.isEmpty ? "New message" : row.line.text)
+                .font(.system(size: 13))
+                .foregroundStyle(mine ? (theme.isDark ? theme.backdrop : Color.white) : theme.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background {
+                    let shape = UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: !mine && row.closes ? 4 : 14,
+                                                       bottomTrailingRadius: mine && row.closes ? 4 : 14, topTrailingRadius: 14)
+                    if mine { shape.fill(theme.accentInk) } else { shape.fill(theme.pill).overlay(shape.strokeBorder(theme.line, lineWidth: 1)) }
+                }
+                .accessibilityLabel("\(mine ? "You" : row.line.who.isEmpty ? "Them" : row.line.who): \(row.line.text)")
+        }
+        .padding(mine ? .leading : .trailing, 48)
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .padding(.top, row.opens ? 8 : 3)
     }
 }
 

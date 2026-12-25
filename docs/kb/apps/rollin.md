@@ -14,8 +14,10 @@ and wait until they are dismissed; the menu-bar item disappears once nothing is 
   code waits. Text is 13 pt system font on a 22 pt pill in the label colour at 13%.
 - **Messages:** a new one opens as a live bubble (avatar, name, newest text) for 3 to 6 s, then folds into a dot with a
   count, one per sender. One live bubble at a time; other senders queue. Dots that don't fit share a `+N` chip.
-- **Card:** clicking a bubble, dot or `+N` opens a card with every full message and its time, and a **Dismiss** button per
-  sender. Clicking the dot again, elsewhere or Escape only closes the card. It follows the Pocket theme and scrolls past 460 pt.
+- **Card:** clicking a bubble, dot or `+N` opens the last five messages of that chat (more if more than five are new, at
+  most 30), theirs on the left and the owner's on the right, with a **New** line above the unread ones, times at gaps of
+  15 minutes or more, sender names in groups, and a **Dismiss** button per chat. Clicking the dot again, elsewhere or
+  Escape only closes the card. It follows the Pocket theme and scrolls past 460 pt.
 - **Codes:** the newest code waits until clicked, which copies it, says Copied and removes it.
 - Waiting messages live in memory only, so they are gone after Pocket quits. Reduce Motion turns the animation off.
 
@@ -26,17 +28,28 @@ and wait until they are dismissed; the menu-bar item disappears once nothing is 
 | `otp` | `OtpWatcher.show` (Messages via `chat.db`, and Gmail accounts from `MailWatcher`) | `syncOtp` runs the watcher when the One-time codes setting is on **or** Rollin wants codes. While Rollin shows codes, the separate green click-to-copy code is not shown. Messages needs Full Disk Access, as before. |
 
 Names are cut at 60 characters and messages at 6000; the bubble shows one line, the card the full text. The same feed, title and body within 10 s show once.
-A sender is a feed plus the notification title, so a group chat is one bunch.
+A bunch is one chat, keyed by the chat id in the notification tag (the title when there is none), so a group is one bunch.
 To add a feed, give it a `RollinFeed.all` row and call `RollinStore.shared.push("<id>", title:, body:)` where it arrives.
+
+## Where the conversation comes from
+`WebApp.recall` runs `whatsAppRecall` (`WhatsAppRecall.swift`) in the WhatsApp page when a message arrives and again when the
+card opens. It finds the chat by the id in the notification tag (`true|false_<chat>_<message>…` or the chat id itself), reads
+its latest messages from WhatsApp's local database (`WAWebDBMessageFindLocal.msgFindBefore`, about 20 to 50 ms) plus the ones
+in memory (`WAWebCollections`), and returns text, side, time and group sender. So messages that came while the Mac was off
+are included once WhatsApp has caught up. It never opens the chat, marks it read or sends anything, and nothing is written to disk.
+Media shows as a label (Photo, Voice note); view-once content is never shown; locked chats are refused; calls are left out.
+
+These are WhatsApp's private modules and can change without notice. Then the log says `rollin recall failed cause=modules
+missing` (or `script error`), and the card shows only what arrived while Pocket was running.
 
 ## Settings
 UserDefaults: `rollin.on` (master, default on) and `rollin.feed.<id>` (default on). Turning Rollin or a feed off clears
 what is waiting for it. Turning the app off in setup removes the strip and stops feeding it.
 
 ## Files
-All in `Sources/Pocket/RollinApp.swift`: `RollinFeed`, `RollinMessage`, `RollinThread`, `RollinStore` (settings, `push`,
+`Sources/Pocket/WhatsAppRecall.swift` (the page script) and `Sources/Pocket/RollinApp.swift`: `RollinFeed`, `RollinMessage`, `RollinLine`, `RollinThread`, `RollinStore` (settings, `push`,
 `sample`, `wants`), `RollinBar` (state, `spots` layout, status item, card), `RollinBarView`, `RollinCard`, `RollinApp`, `RollinView`.
 
 ## Logs
-`rollin attached|detached|switched|feed switched|shown|room|message|code shown|code copied|card opened|cleared|hidden|skipped`.
+`rollin attached|detached|switched|feed switched|shown|room|message|recall|recall failed|code shown|code copied|card opened|cleared|hidden|skipped`.
 Message text is never logged, only the feed, length and counts.

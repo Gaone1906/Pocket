@@ -508,6 +508,23 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
             if let error { note("pocket notification failed app=\(id) cause=\(error.localizedDescription)") }
         }
         note("pocket notification posted app=\(spec.id) bodyChars=\(content.body.count)")
-        RollinStore.shared.push(spec.id, title: content.title, body: content.body)
+        RollinStore.shared.push(spec.id, title: content.title, body: content.body, tag: body["tag"] ?? "")
+    }
+
+    func recall(tag: String, count: Int, done: @escaping ([RollinLine], Int) -> Void) {
+        guard spec.id == "whatsapp", let web else { return }
+        let began = Date()
+        web.callAsyncJavaScript(whatsAppRecall, arguments: ["tag": tag, "count": count], in: nil, in: .page) { result in
+            let took = Int(Date().timeIntervalSince(began) * 1000)
+            guard case .success(let value) = result, let answer = value as? [String: Any], let raw = answer["messages"] as? [[String: Any]] else {
+                var cause = "unreadable answer"
+                if case .success(let value) = result, let problem = (value as? [String: Any])?["problem"] as? String { cause = problem }
+                if case .failure(let error) = result { cause = "script error code=\((error as NSError).code)" }
+                return note("rollin recall failed cause=\(cause) ms=\(took)")
+            }
+            let lines = raw.compactMap(RollinLine.init(raw:))
+            note("rollin recall found=\(lines.count) mine=\(lines.filter(\.mine).count) unread=\(answer["unread"] as? Int ?? 0) ms=\(took)")
+            if !lines.isEmpty { done(lines, answer["unread"] as? Int ?? 0) }
+        }
     }
 }

@@ -287,6 +287,8 @@ New WhatsApp messages and codes as menu-bar bubbles, on the Experimental shelf; 
 - New feeds get a `RollinFeed.all` row and a `RollinStore.shared.push` call where the event arrives; the dropdown lists them on its own.
 - Never log message text; log the feed, lengths and queue only.
 - Codes stay at the left end and messages at the right end; `RollinBar.spots` is the only layout, used for both drawing and clicks.
+- The card's conversation comes from WhatsApp's own page (`WhatsAppRecall.swift`), read-only: never open a chat, mark it read or send from there. Match the
+  chat only by the id in the notification's tag, never by "contains" or by name, so one person's messages can't show under another.
 - Nothing is cleared by time: messages go with Dismiss, a code goes when clicked (it is copied). The menu-bar item goes away once empty.
 
 ## WARP toggle
