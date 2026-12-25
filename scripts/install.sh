@@ -21,6 +21,22 @@ cp "$root/Resources/Info.plist" "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources"
 cp "$root/Resources/ventus-bear.png" "$app/Contents/Resources/ventus-bear.png"
 codesign --force --sign "$identity" "$app"
+if [[ "$identity" == "Pocket Local Signing" ]]; then
+  helpers="$HOME/Library/Application Support/Pocket/Helpers"
+  leaf="$(codesign -d -r- "$app" 2>/dev/null | sed -nE 's/.*certificate leaf = H"([0-9a-f]+)".*/\1/p')"
+  mark="$(cat "$root/Helpers/PocketKey.swift" <(echo "$leaf") | shasum -a 256 | cut -d' ' -f1)"
+  if [[ -n "$leaf" && "$(cat "$helpers/PocketKey.mark" 2>/dev/null)" != "$mark" ]]; then
+    mkdir -p "$helpers"
+    work="$(mktemp -d)"
+    sed "s/__LEAF__/$leaf/" "$root/Helpers/PocketKey.swift" > "$work/main.swift"
+    swiftc -O "$work/main.swift" -o "$work/PocketKey"
+    codesign --force --sign - --identifier com.pranav.pocket.key "$work/PocketKey"
+    mv -f "$work/PocketKey" "$helpers/PocketKey"
+    echo "$mark" > "$helpers/PocketKey.mark"
+    rm -rf "$work"
+    echo "installed key helper; macOS asks for the login password once, choose Always Allow"
+  fi
+fi
 echo "installed $app (signed with ${identity/-/ad-hoc signature})"
 [[ "${POCKET_NO_OPEN:-0}" == 1 ]] && exit 0
 open "$app"

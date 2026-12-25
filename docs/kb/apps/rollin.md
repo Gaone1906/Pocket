@@ -42,6 +42,13 @@ Media shows as a label (Photo, Voice note); view-once content is never shown; lo
 These are WhatsApp's private modules and can change without notice. Then the log says `rollin recall failed cause=modules
 missing` (or `script error`), and the card shows only what arrived while Pocket was running.
 
+## Unread chats
+`WebApp.sweep` runs `whatsAppUnread` 2 s after WhatsApp's unread count changes, a notification arrives or Rollin is turned
+on, and gives every unread, unarchived chat a dot without opening a bubble. The newest chats are dots from the right; the
+rest sit behind `+N`, which opens a list with **Dismiss all**. A dismissed chat stays away, also after a restart, until it
+has a newer message: `rollin.dismissed` keeps a hash of the chat id and the time, never the id or any text. A dot is not
+removed when the chat is read elsewhere.
+
 ## Settings
 UserDefaults: `rollin.on` (master, default on) and `rollin.feed.<id>` (default on). Turning Rollin or a feed off clears
 what is waiting for it. Turning the app off in setup removes the strip and stops feeding it.

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CryptoKit
 import SwiftUI
 
 struct RollinFeed: Identifiable {
@@ -47,6 +48,27 @@ struct RollinLine: Identifiable, Equatable {
     }
 }
 
+struct RollinUnread {
+    let chat: String
+    let name: String
+    let unread: Int
+    let at: Date
+    let text: String
+
+    init(chat: String, name: String, unread: Int, at: Date, text: String) {
+        self.chat = chat
+        self.name = name
+        self.unread = unread
+        self.at = at
+        self.text = text
+    }
+
+    init?(raw: [String: Any]) {
+        guard let chat = raw["chat"] as? String, let name = raw["name"] as? String, let unread = raw["unread"] as? Int, let at = raw["at"] as? Double else { return nil }
+        self.init(chat: chat, name: name, unread: unread, at: Date(timeIntervalSince1970: at), text: raw["text"] as? String ?? "")
+    }
+}
+
 struct RollinThread: Identifiable {
     let id: String
     let feed: RollinFeed
@@ -55,9 +77,13 @@ struct RollinThread: Identifiable {
     var tag = ""
     var unread = 0
     var recalled: [RollinLine] = []
+    var preview = ""
+    var at = Date()
 
     var lines: [RollinLine] {
-        recalled.isEmpty ? messages.map { RollinLine(id: $0.id.uuidString, text: $0.text, mine: false, at: $0.at) } : recalled
+        if !recalled.isEmpty { return recalled }
+        if messages.isEmpty { return [RollinLine(id: "preview", text: preview, mine: false, at: at)] }
+        return messages.map { RollinLine(id: $0.id.uuidString, text: $0.text, mine: false, at: $0.at) }
     }
 
     static func chat(in tag: String) -> String? {
@@ -65,7 +91,9 @@ struct RollinThread: Identifiable {
         return String(tag[range])
     }
 
-    var latest: String { RollinStore.flatten(messages.last?.text ?? "", limit: 160) }
+    var latest: String { RollinStore.flatten(messages.last?.text ?? preview, limit: 160) }
+    var count: Int { max(messages.count, unread) }
+    var countLabel: String { count > 99 ? "99+" : "\(count)" }
     var initial: String? { name.first(where: \.isLetter).map { String($0).uppercased() } }
 
     var tint: Color {
@@ -87,7 +115,7 @@ final class RollinStore: ObservableObject {
             guard on != oldValue else { return }
             defaults.set(on, forKey: "rollin.on")
             note("rollin switched on=\(on)")
-            if !on { bar.clear(reason: "switched off") }
+            if on { RollinFeed.all.forEach { sweep($0.id) } } else { bar.clear(reason: "switched off") }
             AppDelegate.shared.syncOtp()
         }
     }
@@ -106,7 +134,7 @@ final class RollinStore: ObservableObject {
         feeds[feed] = value
         defaults.set(value, forKey: "rollin.feed.\(feed)")
         note("rollin feed switched feed=\(feed) on=\(value)")
-        if !value { bar.clear(feed: feed) }
+        if value { sweep(feed) } else { bar.clear(feed: feed) }
         AppDelegate.shared.syncOtp()
     }
 
@@ -140,6 +168,29 @@ final class RollinStore: ObservableObject {
 
     func show(_ feed: RollinFeed, title: String, body: String, tag: String = "") {
         if feed.id == "otp" { bar.add(code: body) } else { bar.add(feed: feed, name: title.isEmpty ? feed.name : title, text: body, tag: tag) }
+    }
+
+    func sweep(_ feed: String) {
+        guard present else { return }
+        (AppDelegate.shared.app(feed) as? WebApp)?.sweepSoon()
+    }
+
+    static func seal(_ id: String) -> String {
+        SHA256.hash(data: Data(id.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func remember(_ threads: [RollinThread]) {
+        var past = (defaults.dictionary(forKey: "rollin.dismissed") as? [String: Double] ?? [:]).filter { Date().timeIntervalSince1970 - $0.value < 180 * 86400 }
+        for thread in threads { past[RollinStore.seal(thread.id)] = max(thread.at.timeIntervalSince1970, thread.messages.last?.at.timeIntervalSince1970 ?? 0) }
+        defaults.set(past, forKey: "rollin.dismissed")
+    }
+
+    func sync(_ feed: String, chats: [RollinUnread], archived: Int) {
+        guard wants(feed), let source = RollinFeed.find(feed) else { return }
+        let past = defaults.dictionary(forKey: "rollin.dismissed") as? [String: Double] ?? [:]
+        let open = chats.filter { chat in past[RollinStore.seal("\(feed)|\(chat.chat)")].map { chat.at.timeIntervalSince1970 > $0 + 1 } ?? true }
+        let added = bar.sync(source, chats: open)
+        note("rollin unread chats=\(chats.count) added=\(added) dismissedBefore=\(chats.count - open.count) archived=\(archived)")
     }
 
     func recall(_ thread: RollinThread) {
@@ -206,6 +257,7 @@ final class RollinBar: ObservableObject {
     var item: NSStatusItem?
     var card: Panel?
     var cardIds: [String] = []
+    var listing = false
     var clicks: [Any] = []
     var liveWork: DispatchWorkItem?
     var fitWork: DispatchWorkItem?
@@ -239,9 +291,9 @@ final class RollinBar: ObservableObject {
             out.append(RollinSpot(kind: .live(thread.id), x: right, width: width))
             right -= RollinBar.gap
         }
-        var rest = threads.filter { $0.id != live }
+        var rest = threads.filter { $0.id != live }.sorted { $0.at > $1.at }
         while let thread = rest.first {
-            let width = RollinBar.dot("\(thread.messages.count)")
+            let width = RollinBar.dot(thread.countLabel)
             let spare = rest.count > 1 ? RollinBar.more(rest.count - 1) + RollinBar.gap : 0
             guard right - width - spare >= left else { break }
             right -= width
@@ -275,6 +327,29 @@ final class RollinBar: ObservableObject {
         if cardIds.contains(id) { layoutCard() }
     }
 
+    func sync(_ feed: RollinFeed, chats: [RollinUnread]) -> Int {
+        var next = threads
+        var added = 0
+        for chat in chats {
+            let id = "\(feed.id)|\(chat.chat)"
+            if let index = next.firstIndex(where: { $0.id == id }) {
+                next[index].unread = chat.unread
+                if !chat.text.isEmpty { next[index].preview = chat.text }
+            } else {
+                var thread = RollinThread(id: id, feed: feed, name: chat.name, messages: [])
+                thread.tag = chat.chat
+                thread.unread = chat.unread
+                thread.preview = chat.text
+                thread.at = chat.at
+                next.append(thread)
+                added += 1
+            }
+        }
+        threads = next
+        settle()
+        return added
+    }
+
     func add(feed: RollinFeed, name: String, text: String, tag: String = "") {
         let id = "\(feed.id)|\(RollinThread.chat(in: tag) ?? name)"
         let message = RollinMessage(text: text, at: Date())
@@ -286,11 +361,12 @@ final class RollinBar: ObservableObject {
         }
         if let index = threads.firstIndex(where: { $0.id == id }) {
             threads[index].tag = tag
+            threads[index].at = message.at
             if !threads[index].recalled.isEmpty { threads[index].recalled.append(RollinLine(id: message.id.uuidString, text: text, mine: false, at: message.at)) }
             RollinStore.shared.recall(threads[index])
         }
         note("rollin message feed=\(feed.id) chars=\(text.count) inThread=\(threads.first { $0.id == id }?.messages.count ?? 0) threads=\(threads.count) waiting=\(waiting.count)")
-        if cardIds.contains(id) {
+        if cardIds.contains(id), !listing {
             layoutCard()
         } else if live == id {
             hold()
@@ -322,7 +398,7 @@ final class RollinBar: ObservableObject {
         fitWork = nil
         guard code != nil || !threads.isEmpty else { return remove(reason: "empty") }
         guard let item = ensureItem() else { return }
-        let total = threads.reduce(0) { $0 + $1.messages.count }
+        let total = threads.reduce(0) { $0 + $1.count }
         item.button?.setAccessibilityLabel("Rollin, messages: \(total)\(code == nil ? "" : ", one code")")
         let target = code != nil ? room : ceil(room - (spots.map(\.x).min() ?? 0))
         if target >= item.length {
@@ -394,10 +470,13 @@ final class RollinBar: ObservableObject {
         drop(threads.filter { $0.feed.id == feed }.map(\.id), reason: "feed off")
     }
 
-    func dismiss(_ id: String) { drop([id], reason: "dismissed") }
+    func dismiss(_ ids: [String]) {
+        RollinStore.shared.remember(threads.filter { ids.contains($0.id) })
+        drop(ids, reason: "dismissed")
+    }
 
     func drop(_ ids: [String], reason: String) {
-        let count = threads.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.messages.count }
+        let count = threads.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.count }
         threads.removeAll { ids.contains($0.id) }
         waiting.removeAll { ids.contains($0) }
         cardIds.removeAll { ids.contains($0) }
@@ -416,8 +495,8 @@ final class RollinBar: ObservableObject {
         guard let spot = spots.first(where: { x >= $0.x - 3 && x < $0.x + $0.width + 3 }) else { return closeCard() }
         switch spot.kind {
         case .code: copyCode()
-        case .live(let id), .dot(let id): toggleCard([id], under: spot)
-        case .more(let ids): toggleCard(ids, under: spot)
+        case .live(let id), .dot(let id): toggleCard([id])
+        case .more(let ids): toggleCard(ids, list: true)
         }
     }
 
@@ -435,30 +514,34 @@ final class RollinBar: ObservableObject {
         }
     }
 
-    func toggleCard(_ ids: [String], under spot: RollinSpot) {
-        if cardIds == ids { return closeCard() }
+    func toggleCard(_ ids: [String], list: Bool = false) {
+        if list ? listing : cardIds == ids && !listing { return closeCard() }
         closeCard()
         cardIds = ids
-        waiting.removeAll { ids.contains($0) }
-        if let live, ids.contains(live) { advance() }
+        listing = list
+        if !list {
+            waiting.removeAll { ids.contains($0) }
+            if let live, ids.contains(live) { advance() }
+        }
         layoutCard()
         watchClicks()
-        threads.filter { ids.contains($0.id) }.forEach(RollinStore.shared.recall)
-        note("rollin card opened threads=\(ids.count) messages=\(threads.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.messages.count })")
+        if !list { threads.filter { ids.contains($0.id) }.forEach(RollinStore.shared.recall) }
+        note("rollin card opened threads=\(ids.count) list=\(list)")
     }
 
     func layoutCard() {
-        let shown = threads.filter { cardIds.contains($0.id) }
+        let shown = threads.filter { cardIds.contains($0.id) }.sorted { $0.at > $1.at }
         guard !shown.isEmpty, let button = item?.button, let window = button.window else { return closeCard() }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let bounds = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         let theme = BoardThemeStore.shared.theme
-        let full = NSHostingView(rootView: RollinCard(threads: shown, theme: theme, scrolls: false) { _ in }).fittingSize.height
+        let full = NSHostingView(rootView: RollinCard(threads: shown, theme: theme, scrolls: false, listing: listing)).fittingSize.height
         let most = min(460, bounds.height - 40)
         let size = NSSize(width: RollinCard.width, height: min(full, most))
         let card = self.card ?? makeCard()
         self.card = card
-        let host = RollinCardHost(rootView: RollinCard(threads: shown, theme: theme, scrolls: full > most) { [weak self] id in self?.dismiss(id) })
+        let host = RollinCardHost(rootView: RollinCard(threads: shown, theme: theme, scrolls: full > most, listing: listing,
+                                                       dismiss: { [weak self] ids in self?.dismiss(ids) }, open: { [weak self] id in self?.toggleCard([id]) }))
         host.sizingOptions = []
         host.appearance = theme.appearance
         card.contentView = host
@@ -496,6 +579,7 @@ final class RollinBar: ObservableObject {
         clicks.forEach(NSEvent.removeMonitor)
         clicks = []
         cardIds = []
+        listing = false
         card?.orderOut(nil)
         card = nil
     }
@@ -578,7 +662,7 @@ struct RollinBarView: View {
                         Text(thread.name).fontWeight(.semibold).frame(width: RollinBar.nameWidth(thread.name), alignment: .leading)
                         Text(thread.latest).padding(.trailing, RollinBar.slot)
                     } else {
-                        Text("\(thread.messages.count)").fontWeight(.semibold).monospacedDigit().fixedSize()
+                        Text(thread.countLabel).fontWeight(.semibold).monospacedDigit().fixedSize()
                     }
                 }
                 .padding(.leading, 3)
@@ -594,7 +678,9 @@ struct RollinCard: View {
     let threads: [RollinThread]
     let theme: BoardTheme
     let scrolls: Bool
-    let dismiss: (String) -> Void
+    var listing = false
+    var dismiss: ([String]) -> Void = { _ in }
+    var open: (String) -> Void = { _ in }
 
     struct Row: Identifiable {
         let line: RollinLine
@@ -631,7 +717,7 @@ struct RollinCard: View {
     var body: some View {
         Group {
             if scrolls {
-                ScrollView { list }.defaultScrollAnchor(threads.count == 1 ? .bottom : .top)
+                ScrollView { list }.defaultScrollAnchor(listing ? .top : .bottom)
             } else {
                 list
             }
@@ -645,12 +731,55 @@ struct RollinCard: View {
 
     var list: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
-                if index > 0 { Rectangle().fill(theme.line).frame(height: 1) }
-                section(thread)
+            if listing {
+                index
+            } else {
+                ForEach(threads) { section($0) }
             }
         }
         .frame(width: RollinCard.width)
+    }
+
+    var index: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(threads.count == 1 ? "1 more chat" : "\(threads.count) more chats").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink)
+                Spacer(minLength: 8)
+                pill("Dismiss all") { dismiss(threads.map(\.id)) }
+            }
+            .padding(.bottom, 4)
+            ForEach(threads) { thread in
+                Button { open(thread.id) } label: {
+                    HStack(spacing: 9) {
+                        RollinAvatar(letter: thread.initial, tint: thread.tint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(thread.name).font(.system(size: 13, weight: .medium)).foregroundStyle(theme.ink)
+                            if !thread.latest.isEmpty { Text(thread.latest).font(.system(size: 12)).foregroundStyle(theme.muted) }
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(thread.countLabel).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(theme.accentInkStyle)
+                    }
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+    }
+
+    func pill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.accentInkStyle)
+                .padding(.horizontal, 12)
+                .frame(height: 24)
+                .background(Capsule().fill(theme.accent.opacity(theme.isDark ? 0.2 : 0.16)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     func section(_ thread: RollinThread) -> some View {
@@ -659,16 +788,7 @@ struct RollinCard: View {
                 RollinAvatar(letter: thread.initial, tint: thread.tint)
                 Text(thread.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
                 Spacer(minLength: 8)
-                Button { dismiss(thread.id) } label: {
-                    Text("Dismiss")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.accentInkStyle)
-                        .padding(.horizontal, 12)
-                        .frame(height: 24)
-                        .background(Capsule().fill(theme.accent.opacity(theme.isDark ? 0.2 : 0.16)))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                pill("Dismiss") { dismiss([thread.id]) }
             }
             ForEach(RollinCard.rows(thread)) { row in bubble(row) }
         }
