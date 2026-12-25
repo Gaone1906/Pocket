@@ -472,7 +472,7 @@ private struct ThemePreview: View {
 private struct ThemedAppStrip: View {
     let theme: BoardTheme
 
-    private var apps: [AppSpec] { catalog.filter { $0.web == nil && $0.link == nil && !AppThemeStore.isThemed($0.id) } }
+    private var apps: [AppSpec] { catalog.filter { $0.web == nil && $0.link == nil && $0.needs == nil && !AppThemeStore.isThemed($0.id) } }
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 8) {
@@ -532,7 +532,7 @@ private struct GeneralSettings: View {
                     Text("Apps")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(theme.ink)
-                    Text("\(layout.enabled.count) of \(catalog.count) turned on")
+                    Text("\(layout.enabled.count) of \(availableApps.count) turned on")
                         .font(.system(size: 11))
                         .foregroundStyle(theme.muted)
                 }

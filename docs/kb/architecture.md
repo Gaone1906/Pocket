@@ -126,6 +126,7 @@ fakes `navigator.userAgentData`/`vendor`/`window.chrome` for Slack), `realtime` 
 | `claimsHotKey` | When first offered, takes its default key away from any app already holding it (else it gets none). |
 | `pinnedByDefault` | When first offered to an existing setup, lands in the menu bar instead of the dropdown. |
 | `shelf` | When first offered to an existing setup, lands on the custom shelf with this name (any case), if there is one. |
+| `needs` | When set, the app exists only while this returns true (WARP needs Cloudflare's app). `availableApps` is the catalog without the missing ones. |
 
 The catalog (order = setup order):
 
@@ -145,6 +146,7 @@ The catalog (order = setup order):
 | `calculator` | Calculator | `plusminus.circle` | – | ⌥C | native | no | no |
 | `scratchpad` | Scratchpad | `note.text` | – | ⌥N | native | no | no |
 | `stats` | System Stats | `gauge.with.dots.needle.33percent` | – | none | native | no | no |
+| `warp` | WARP | `cloud.fill` | – | none | native, no panel | no | no |
 | `rollin` | Rollin | `chart.line.uptrend.xyaxis` | – | none | native, `shelf: "Experimental"` | no | no |
 | `preparo` | Sol (formerly Preparo) | `graduationcap.fill` | `Glyphs.sol` | ⌥9 | link `http://localhost:8960/` in `com.ardia.browser` | no | no |
 | `matinee` | Matinee | `ticket.fill` | `Glyphs.matinee` | none | web `http://127.0.0.1:47811/` (`MatineeApp`) | no | no |
@@ -171,6 +173,7 @@ the gotcha on unbundled runs below).
 | `layout.bar` | `[String]` | ids shown as their own status items, in order |
 | `layout.shelves` | Data (JSON `[Shelf]`) | dropdown shelves in order: custom shelves, then Unorganized (id `unorganized`, always last) |
 | `layout.tray` | `[String]` | every shelf's ids flattened, kept in step with `layout.shelves`; the migration source when `layout.shelves` is absent |
+| `layout.parked` | `[String: String]` | where an app was (`bar` or a shelf id) when what it `needs` went missing |
 | `layout.collapsed` | `[String]` | shelf ids (or `bar`) folded in the dropdown |
 | `layout.offered` | `[String]` | every catalog id this install has already seen (migration bookkeeping) |
 | `setup.done` | Bool | setup finished at least once |
@@ -197,6 +200,7 @@ Migrations in `init()` (run every launch, idempotent):
    `fresh` = catalog ids not listed and not already placed. Only if `setup.done`: `pinnedByDefault` ones append to
    `layout.bar` (log `pocket new apps added to menu bar`), the rest to Unorganized (`... to unorganized shelf`). Then
    `layout.offered` = all catalog ids. On a first run (`setup.done` false) nothing is placed; setup decides.
+   Apps with `needs` are left to `syncAvailability()`, which runs next.
 2. **Default shortcuts.** `offered = shortcuts.offered` (fallback: keys of the stored map). For each catalog app not
    yet offered with a `hotKey`: if some app already holds ⌥+key, skip unless `claimsHotKey`, in which case the holders
    lose it (log `pocket shortcut claimed app= from= keys=`); then assign ⌥+key. Persist `shortcuts` if it was absent or

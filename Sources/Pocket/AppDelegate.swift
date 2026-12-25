@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
             note("pocket notification permission granted=\(granted) error=\(error?.localizedDescription ?? "-")")
         }
+        layout.syncAvailability()
         layout.onChange = { [weak self] in self?.sync() }
         sync()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in

@@ -26,6 +26,9 @@ struct AppSpec {
     var claimsHotKey = false
     var pinnedByDefault = false
     var shelf: String? = nil
+    var needs: (() -> Bool)? = nil
+
+    var available: Bool { needs?() ?? true }
 }
 
 let safariAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
@@ -97,6 +100,8 @@ let catalog: [AppSpec] = [
             glyph: nil, hotKey: UInt32(kVK_ANSI_Minus), web: nil, pinnedByDefault: true),
     AppSpec(id: "stats", name: "System Stats", summary: "CPU, memory, disk, network and battery at a glance", symbol: "gauge.with.dots.needle.33percent",
             glyph: nil, hotKey: nil, web: nil),
+    AppSpec(id: "warp", name: "WARP", summary: "Turns Cloudflare WARP on or off with one click", symbol: "cloud.fill",
+            glyph: nil, hotKey: nil, web: nil, needs: { WarpTool.installed }),
     AppSpec(id: "rollin", name: "Rollin", summary: "Rolls new WhatsApp messages and one-time codes across the menu bar like a stock ticker", symbol: "chart.line.uptrend.xyaxis",
             glyph: nil, hotKey: nil, web: nil, shelf: "Experimental"),
     AppSpec(id: "preparo", name: "Sol", summary: "Opens Sol, your exam practice app, in Ardia", symbol: "graduationcap.fill",
@@ -106,5 +111,7 @@ let catalog: [AppSpec] = [
             web: WebSpec(url: URL(string: "http://127.0.0.1:47811/")!, store: UUID(uuidString: "6B1F2C1E-0A57-4C3B-9E4B-0E5C4A0F7A06")!,
                          hosts: ["127.0.0.1", "localhost"], zoom: 1.0, agent: safariAgent, disguise: nil, realtime: false, unloadAfter: nil)),
 ]
+
+var availableApps: [AppSpec] { catalog.filter(\.available) }
 
 func spec(_ id: String) -> AppSpec? { catalog.first { $0.id == id } }

@@ -288,6 +288,12 @@ A hidden menu-bar ticker on the Experimental shelf; details in [docs/kb/apps/rol
 - Never log message text; log the feed, lengths and queue only.
 - The strip stays click-free and goes away once it is empty.
 
+## WARP toggle
+
+Turns Cloudflare WARP on or off through its own `warp-cli`; details in [docs/kb/apps/warp.md](docs/kb/apps/warp.md). Rules to keep true:
+- It shows only while Cloudflare's app is installed (`AppSpec.needs`, `Layout.syncAvailability()`); setup offers the install otherwise.
+- Never install a package that `spctl` doesn't attribute to Cloudflare, and never accept Cloudflare's terms for the user.
+
 ## Sol formula cards (web only)
 
 A swipe deck for revising exam formulas at `web/sol/`; details in [docs/kb/apps/sol.md](docs/kb/apps/sol.md). Rules to keep true:

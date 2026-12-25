@@ -38,8 +38,8 @@ final class Layout: ObservableObject {
         var trayIds = (defaults.stringArray(forKey: "layout.tray") ?? []).filter(known.contains)
         let done = defaults.bool(forKey: "setup.done")
         let store = UserDefaults.standard
-        let listed = Set(store.stringArray(forKey: "layout.offered") ?? catalog.filter { $0.link == nil }.map(\.id))
-        let fresh = catalog.map(\.id).filter { !listed.contains($0) && !barIds.contains($0) && !trayIds.contains($0) }
+        let listed = Set(store.stringArray(forKey: "layout.offered") ?? catalog.filter { $0.link == nil && $0.needs == nil }.map(\.id))
+        let fresh = catalog.filter { $0.needs == nil }.map(\.id).filter { !listed.contains($0) && !barIds.contains($0) && !trayIds.contains($0) }
         var homed: [String] = []
         if done && !fresh.isEmpty {
             let pinned = fresh.filter { id in catalog.contains { $0.id == id && $0.pinnedByDefault } }
@@ -56,7 +56,7 @@ final class Layout: ObservableObject {
                 note("pocket new apps added to unorganized shelf apps=\(dropped.joined(separator: ","))")
             }
         }
-        store.set(catalog.map(\.id), forKey: "layout.offered")
+        store.set(catalog.filter { $0.needs == nil || listed.contains($0.id) }.map(\.id), forKey: "layout.offered")
         bar = barIds
         shelves = Layout.home(homed, in: Layout.loadShelves(defaults, known: known, bar: barIds, tray: trayIds))
         collapsed = Set(defaults.stringArray(forKey: "layout.collapsed") ?? [])
@@ -176,6 +176,35 @@ final class Layout: ObservableObject {
         let summary = fixed.map { "\($0.name)[\($0.apps.joined(separator: ","))]" }.joined(separator: " ")
         note("pocket layout changed reason=\(reason) bar=\(bar.joined(separator: ",")) shelves=\(summary)")
         if membershipChanged { onChange?() }
+    }
+
+    func syncAvailability(placing: Bool = false) {
+        var offered = defaults.stringArray(forKey: "layout.offered") ?? []
+        var parked = defaults.dictionary(forKey: "layout.parked") as? [String: String] ?? [:]
+        for app in catalog where app.needs != nil {
+            let current = spot(of: app.id)
+            var newBar = bar.filter { $0 != app.id }
+            var next = shelves.map { Shelf(id: $0.id, name: $0.name, apps: $0.apps.filter { $0 != app.id }) }
+            if app.available {
+                let new = !offered.contains(app.id)
+                if new { offered.append(app.id) }
+                defaults.set(offered, forKey: "layout.offered")
+                guard current == nil, placing || (new && setupDone) else { continue }
+                let home = parked.removeValue(forKey: app.id)
+                if home == ShelfSpot.bar.label {
+                    newBar.append(app.id)
+                } else if let index = next.firstIndex(where: { $0.id == home }) ?? next.firstIndex(where: \.isUnorganized) {
+                    next[index].apps.append(app.id)
+                }
+            } else {
+                guard let current else { continue }
+                offered.removeAll { $0 == app.id }
+                parked[app.id] = current.label
+                defaults.set(offered, forKey: "layout.offered")
+            }
+            defaults.set(parked, forKey: "layout.parked")
+            commit(bar: newBar, shelves: next, reason: "app=\(app.id) available=\(app.available)")
+        }
     }
 
     func apply(bar newBar: [String], tray newTray: [String]) {
