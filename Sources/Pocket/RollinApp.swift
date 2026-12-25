@@ -72,7 +72,7 @@ struct RollinUnread {
 struct RollinThread: Identifiable {
     let id: String
     let feed: RollinFeed
-    let name: String
+    var name: String
     var messages: [RollinMessage]
     var tag = ""
     var unread = 0
@@ -84,6 +84,15 @@ struct RollinThread: Identifiable {
         if !recalled.isEmpty { return recalled }
         if messages.isEmpty { return [RollinLine(id: "preview", text: preview, mine: false, at: at)] }
         return messages.map { RollinLine(id: $0.id.uuidString, text: $0.text, mine: false, at: $0.at) }
+    }
+
+    var named: Bool { name.contains(where: \.isLetter) }
+    var group: Bool { RollinThread.chat(in: tag)?.hasSuffix("@g.us") ?? false }
+
+    var short: String {
+        let words = name.split(separator: " ").map(String.init)
+        guard !group, let first = words.firstIndex(where: { $0.contains(where: \.isLetter) }) else { return name }
+        return words[first].hasSuffix(".") && first + 1 < words.count ? "\(words[first]) \(words[first + 1])" : words[first]
     }
 
     static func chat(in tag: String) -> String? {
@@ -115,7 +124,7 @@ final class RollinStore: ObservableObject {
             guard on != oldValue else { return }
             defaults.set(on, forKey: "rollin.on")
             note("rollin switched on=\(on)")
-            if on { RollinFeed.all.forEach { sweep($0.id) } } else { bar.clear(reason: "switched off") }
+            if on { bar.settle(); RollinFeed.all.forEach { sweep($0.id) } } else { bar.clear(reason: "switched off") }
             AppDelegate.shared.syncOtp()
         }
     }
@@ -134,7 +143,7 @@ final class RollinStore: ObservableObject {
         feeds[feed] = value
         defaults.set(value, forKey: "rollin.feed.\(feed)")
         note("rollin feed switched feed=\(feed) on=\(value)")
-        if value { sweep(feed) } else { bar.clear(feed: feed) }
+        if value { bar.settle(); sweep(feed) } else { bar.clear(feed: feed) }
         AppDelegate.shared.syncOtp()
     }
 
@@ -143,6 +152,7 @@ final class RollinStore: ObservableObject {
     func attach() {
         guard !present else { return }
         present = true
+        bar.settle()
         note("rollin attached on=\(on) feeds=\(feeds.filter(\.value).keys.sorted().joined(separator: ","))")
     }
 
@@ -244,7 +254,7 @@ struct RollinSpot: Equatable {
         case code
         case live(String)
         case dot(String)
-        case more([String])
+        case inbox([String])
     }
     let kind: Kind
     let x: CGFloat
@@ -255,6 +265,9 @@ final class RollinBar: ObservableObject {
     static let widest: CGFloat = 320
     static let gap: CGFloat = 6
     static let slot: CGFloat = 10
+    static let faces = 2
+    static let nameCap: CGFloat = 110
+    static let tightCap: CGFloat = 60
 
     @Published private(set) var threads: [RollinThread] = []
     @Published private(set) var live: String?
@@ -281,7 +294,7 @@ final class RollinBar: ObservableObject {
         code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code
     }
 
-    static func nameWidth(_ name: String) -> CGFloat { min(wide(name, .semibold), 110) }
+    static func nameWidth(_ name: String) -> CGFloat { min(wide(name, .semibold), nameCap) }
 
     var codeLabel: String { copied ? "Copied" : "Code" }
 
@@ -293,34 +306,62 @@ final class RollinBar: ObservableObject {
             out.append(RollinSpot(kind: .code, x: 0, width: width))
             left = width + 12
         }
-        var right = room
-        if let thread = threads.first(where: { $0.id == live }) {
-            let text = thread.latest.isEmpty ? 0 : 7 + RollinBar.wide(thread.latest)
-            let width = min(26 + RollinBar.nameWidth(thread.name) + text + RollinBar.slot, max(right - left, 60))
-            right -= width
-            out.append(RollinSpot(kind: .live(thread.id), x: right, width: width))
-            right -= RollinBar.gap
-        }
-        var rest = threads.filter { $0.id != live }.sorted { $0.at > $1.at }
-        while let thread = rest.first {
-            let width = RollinBar.dot(thread.countLabel)
-            let spare = rest.count > 1 ? RollinBar.more(rest.count - 1) + RollinBar.gap : 0
-            guard right - width - spare >= left else { break }
-            right -= width
-            out.append(RollinSpot(kind: .dot(thread.id), x: right, width: width))
-            right -= RollinBar.gap
-            rest.removeFirst()
-        }
-        if !rest.isEmpty {
-            let width = RollinBar.more(rest.count)
-            if right - width >= left { out.append(RollinSpot(kind: .more(rest.map(\.id)), x: right - width, width: width)) }
+        for faces in (0...RollinBar.faces).reversed() {
+            for cap in [RollinBar.nameCap, RollinBar.tightCap] {
+                if let found = people(faces, cap: cap, from: left) { return out + found }
+            }
         }
         return out
     }
 
-    static func dot(_ count: String) -> CGFloat { 24 + wide(count, .semibold, digits: true) + 8 }
+    func people(_ faces: Int, cap: CGFloat, from left: CGFloat) -> [RollinSpot]? {
+        let current = threads.first { $0.id == live }
+        let known = threads.filter { $0.named && $0.id != live }.sorted { $0.at > $1.at }.prefix(max(faces - (current == nil ? 0 : 1), 0))
+        let shown = Set(known.map(\.id) + [live].compactMap { $0 })
+        let rest = threads.filter { !shown.contains($0.id) }.sorted { $0.at > $1.at }
+        var out: [RollinSpot] = []
+        var right = room
+        if inbox || !rest.isEmpty {
+            let width = RollinBar.icon(rest.count)
+            right -= width
+            out.append(RollinSpot(kind: .inbox(rest.map(\.id)), x: right, width: width))
+            right -= RollinBar.gap
+        }
+        let dots = known.map { ($0, RollinBar.dot($0, cap: cap)) }
+        let taken = dots.reduce(0) { $0 + $1.1 + RollinBar.gap }
+        if let thread = current {
+            let text = thread.latest.isEmpty ? 0 : 7 + RollinBar.wide(thread.latest)
+            let least = 26 + RollinBar.nameWidth(thread.short) + RollinBar.slot
+            guard faces <= 1 || right - taken - left >= least + 60 else { return nil }
+            let width = min(least + text, max(right - taken - left, 60))
+            right -= width
+            out.append(RollinSpot(kind: .live(thread.id), x: right, width: width))
+            right -= RollinBar.gap
+        }
+        for (thread, width) in dots {
+            guard right - width >= left else { return nil }
+            right -= width
+            out.append(RollinSpot(kind: .dot(thread.id), x: right, width: width))
+            right -= RollinBar.gap
+        }
+        return out
+    }
 
-    static func more(_ count: Int) -> CGFloat { 16 + wide("+\(count)", .semibold, digits: true) }
+    var inbox: Bool { RollinStore.shared.wants("whatsapp") && Layout.shared.enabled.contains("whatsapp") }
+
+    static func dot(_ thread: RollinThread, cap: CGFloat) -> CGFloat {
+        24 + min(nameWidth(thread.short), cap) + tally(thread) + slot
+    }
+
+    static func tally(_ thread: RollinThread) -> CGFloat {
+        thread.count > 1 ? 6 + wide(thread.countLabel, .semibold, digits: true) : 0
+    }
+
+    static func nameRoom(_ thread: RollinThread, in width: CGFloat) -> CGFloat {
+        max(min(nameWidth(thread.short), width - 24 - tally(thread) - slot), 0)
+    }
+
+    static func icon(_ count: Int) -> CGFloat { 28 + (count > 0 ? 4 + wide("\(count)", .semibold, digits: true) : 0) }
 
     func add(code value: String) {
         code = value
@@ -344,6 +385,7 @@ final class RollinBar: ObservableObject {
             let id = "\(feed.id)|\(chat.chat)"
             if let index = next.firstIndex(where: { $0.id == id }) {
                 next[index].unread = chat.unread
+                if !chat.name.isEmpty { next[index].name = chat.name }
                 if !chat.text.isEmpty { next[index].preview = chat.text }
             } else {
                 var thread = RollinThread(id: id, feed: feed, name: chat.name, messages: [])
@@ -380,7 +422,7 @@ final class RollinBar: ObservableObject {
             layoutCard()
         } else if live == id {
             hold()
-        } else if !waiting.contains(id) {
+        } else if !waiting.contains(id), threads.first(where: { $0.id == id })?.named == true {
             waiting.append(id)
             if live == nil { advance() }
         }
@@ -406,7 +448,7 @@ final class RollinBar: ObservableObject {
     func settle() {
         fitWork?.cancel()
         fitWork = nil
-        guard code != nil || !threads.isEmpty else { return remove(reason: "empty") }
+        guard code != nil || !threads.isEmpty || inbox else { return remove(reason: "empty") }
         guard let item = ensureItem() else { return }
         let total = threads.reduce(0) { $0 + $1.count }
         item.button?.setAccessibilityLabel("Rollin, messages: \(total)\(code == nil ? "" : ", one code")")
@@ -468,6 +510,7 @@ final class RollinBar: ObservableObject {
 
     func clear(reason: String) {
         liveWork?.cancel()
+        fitWork?.cancel()
         threads = []
         waiting = []
         live = nil
@@ -506,7 +549,7 @@ final class RollinBar: ObservableObject {
         switch spot.kind {
         case .code: copyCode()
         case .live(let id), .dot(let id): toggleCard([id])
-        case .more(let ids): toggleCard(ids, list: true)
+        case .inbox(let ids): toggleCard(ids, list: true)
         }
     }
 
@@ -541,7 +584,7 @@ final class RollinBar: ObservableObject {
 
     func layoutCard() {
         let shown = threads.filter { cardIds.contains($0.id) }.sorted { $0.at > $1.at }
-        guard !shown.isEmpty, let button = item?.button, let window = button.window else { return closeCard() }
+        guard listing || !shown.isEmpty, let button = item?.button, let window = button.window else { return closeCard() }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let bounds = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         let theme = BoardThemeStore.shared.theme
@@ -632,7 +675,7 @@ struct RollinBarView: View {
             switch spot.kind {
             case .code: Pill(id: "code", spot: spot)
             case .live(let id), .dot(let id): Pill(id: id, spot: spot)
-            case .more: Pill(id: "more", spot: spot)
+            case .inbox: Pill(id: "inbox", spot: spot)
             }
         }
     }
@@ -640,11 +683,11 @@ struct RollinBarView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(pills) { pill in
-                content(pill.spot.kind)
+                content(pill.spot)
                     .font(.system(size: 13))
                     .lineLimit(1)
                     .frame(width: pill.spot.width, height: 22, alignment: .leading)
-                    .background(Color.primary.opacity(0.13))
+                    .background(Color.primary.opacity(pill.id == "inbox" ? 0 : 0.13))
                     .clipShape(Capsule())
                     .offset(x: pill.spot.x)
                     .transition(.opacity)
@@ -655,8 +698,8 @@ struct RollinBarView: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .trailing)
     }
 
-    @ViewBuilder func content(_ kind: RollinSpot.Kind) -> some View {
-        switch kind {
+    @ViewBuilder func content(_ spot: RollinSpot) -> some View {
+        switch spot.kind {
         case .code:
             HStack(spacing: 7) {
                 RollinAvatar(letter: "#", tint: Color(hex: 0x8F5608))
@@ -666,19 +709,24 @@ struct RollinBarView: View {
             .padding(.leading, 3)
         case .live(let id), .dot(let id):
             if let thread = bar.threads.first(where: { $0.id == id }) {
-                HStack(spacing: kind == .live(id) ? 7 : 5) {
+                HStack(spacing: spot.kind == .live(id) ? 7 : 6) {
                     RollinAvatar(letter: thread.initial, tint: thread.tint)
-                    if kind == .live(id) {
-                        Text(thread.name).fontWeight(.semibold).frame(width: RollinBar.nameWidth(thread.name), alignment: .leading)
+                    if spot.kind == .live(id) {
+                        Text(thread.short).fontWeight(.semibold).frame(width: RollinBar.nameWidth(thread.short), alignment: .leading)
                         Text(thread.latest).padding(.trailing, RollinBar.slot)
                     } else {
-                        Text(thread.countLabel).fontWeight(.semibold).monospacedDigit().fixedSize()
+                        Text(thread.short).fontWeight(.medium).frame(width: RollinBar.nameRoom(thread, in: spot.width), alignment: .leading)
+                        if thread.count > 1 { Text(thread.countLabel).fontWeight(.semibold).monospacedDigit().fixedSize().opacity(0.7) }
                     }
                 }
                 .padding(.leading, 3)
             }
-        case .more(let ids):
-            Text("+\(ids.count)").fontWeight(.semibold).monospacedDigit().fixedSize().frame(maxWidth: .infinity)
+        case .inbox(let ids):
+            HStack(spacing: 4) {
+                Image(systemName: ids.isEmpty ? "message" : "message.fill").font(.system(size: 14))
+                if !ids.isEmpty { Text("\(ids.count)").fontWeight(.semibold).monospacedDigit().fixedSize() }
+            }
+            .frame(maxWidth: .infinity)
         }
     }
 }
@@ -753,30 +801,36 @@ struct RollinCard: View {
     var index: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(threads.count == 1 ? "1 more chat" : "\(threads.count) more chats").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink)
+                Text(threads.isEmpty ? "No other messages" : threads.count == 1 ? "1 chat" : "\(threads.count) chats").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink)
                 Spacer(minLength: 8)
-                pill("Dismiss all") { dismiss(threads.map(\.id)) }
+                if !threads.isEmpty { pill("Dismiss all") { dismiss(threads.map(\.id)) } }
             }
-            .padding(.bottom, 4)
-            ForEach(threads) { thread in
-                Button { open(thread.id) } label: {
-                    HStack(spacing: 9) {
-                        RollinAvatar(letter: thread.initial, tint: thread.tint)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(thread.name).font(.system(size: 13, weight: .medium)).foregroundStyle(theme.ink)
-                            if !thread.latest.isEmpty { Text(thread.latest).font(.system(size: 12)).foregroundStyle(theme.muted) }
-                        }
-                        .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Text(thread.countLabel).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(theme.accentInkStyle)
-                    }
-                    .padding(.vertical, 5)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+            .padding(.bottom, threads.isEmpty ? 0 : 4)
+            ForEach(threads.filter(\.named)) { row($0) }
+            if threads.contains(where: { !$0.named }) {
+                Text("Unknown numbers").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.muted).padding(.top, 8)
+                ForEach(threads.filter { !$0.named }) { row($0) }
             }
         }
         .padding(14)
+    }
+
+    func row(_ thread: RollinThread) -> some View {
+        Button { open(thread.id) } label: {
+            HStack(spacing: 9) {
+                RollinAvatar(letter: thread.initial, tint: thread.tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(thread.name).font(.system(size: 13, weight: .medium)).foregroundStyle(theme.ink)
+                    if !thread.latest.isEmpty { Text(thread.latest).font(.system(size: 12)).foregroundStyle(theme.muted) }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(thread.countLabel).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(theme.accentInkStyle)
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     func pill(_ title: String, action: @escaping () -> Void) -> some View {

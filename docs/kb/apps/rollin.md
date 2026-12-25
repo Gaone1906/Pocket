@@ -2,7 +2,7 @@
 
 ## What it is
 New WhatsApp messages and one-time codes as small bubbles in the menu bar. Messages from one person are bunched together
-and wait until they are dismissed; the menu-bar item disappears once nothing is left.
+and wait until they are dismissed; a message icon stays in the menu bar.
 
 - **Catalog:** `id: "rollin"`, symbol `chart.line.uptrend.xyaxis`, no shortcut, `shelf: "Experimental"`. When an
   existing setup first sees it, `Layout.home` puts it on the user's shelf named Experimental (any case) instead of
@@ -12,9 +12,12 @@ and wait until they are dismissed; the menu-bar item disappears once nothing is 
 - **Bar:** its own `NSStatusItem`, at most 320 pt wide and never past the notch (`measure`). Codes sit at the left end and
   messages at the right end, so they never share space. The item is only as wide as its bubbles, or full width while a
   code waits. Text is 13 pt system font on a 22 pt pill in the label colour at 13%.
-- **Messages:** a new one opens as a live bubble (avatar, name, newest text) for 3 to 6 s, then folds into a dot with a
-  count, one per sender. One live bubble at a time; other senders queue. Dots that don't fit share a `+N` chip.
-- **Card:** clicking a bubble, dot or `+N` opens the last five messages of that chat (more if more than five are new, at
+- **Message icon:** always at the right end while WhatsApp is on in Rollin, filled with a count when chats wait behind it.
+  It opens a list of every chat that is not in the bar, with **Unknown numbers** last and **Dismiss all**; a row opens that chat.
+- **People:** at most two (`RollinBar.faces`), the latest ones, as an avatar, first name (a group keeps its name) and a count
+  above one. A sender whose name has no letters is a bare number and only ever goes behind the icon, without a bubble.
+- **New message:** from a named sender it opens as a live bubble for 3 to 6 s, then folds. One at a time; others queue.
+- **Card:** clicking a person opens the last five messages of that chat (more if more than five are new, at
   most 30), theirs on the left and the owner's on the right, with a **New** line above the unread ones, times at gaps of
   15 minutes or more, sender names in groups, and a **Dismiss** button per chat. Clicking the dot again, elsewhere or
   Escape only closes the card. It follows the Pocket theme and scrolls past 460 pt.
@@ -46,8 +49,8 @@ missing` (or `script error`), and the card shows only what arrived while Pocket 
 `WebApp.sweep` runs `whatsAppUnread` 2 s after WhatsApp's unread count changes, a notification arrives or Rollin is turned
 on, and gives unread, unarchived chats a dot without opening a bubble: only chats with a message in the past 5 days, newest
 first, up to 100 unread messages in total (`RollinStore.recent`; a chat that would pass 100 is skipped). The limit counts
-dismissed chats too, so dismissing one never brings in an older one. New messages always show, whatever the limit. The newest chats are dots from the right; the
-rest sit behind `+N`, which opens a list with **Dismiss all**. A dismissed chat stays away, also after a restart, until it
+dismissed chats too, so dismissing one never brings in an older one. New messages always show, whatever the limit. The two latest named chats sit in
+the bar and the rest behind the message icon. A dismissed chat stays away, also after a restart, until it
 has a newer message: `rollin.dismissed` keeps a hash of the chat id and the time, never the id or any text. A dot is not
 removed when the chat is read elsewhere.
 
