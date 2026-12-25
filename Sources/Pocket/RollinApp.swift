@@ -185,12 +185,22 @@ final class RollinStore: ObservableObject {
         defaults.set(past, forKey: "rollin.dismissed")
     }
 
+    static func recent(_ chats: [RollinUnread], now: Date = Date(), days: Double = 5, most: Int = 100) -> [RollinUnread] {
+        var total = 0
+        return chats.filter { now.timeIntervalSince($0.at) <= days * 86400 }.sorted { $0.at > $1.at }.filter { chat in
+            guard total + chat.unread <= most else { return false }
+            total += chat.unread
+            return true
+        }
+    }
+
     func sync(_ feed: String, chats: [RollinUnread], archived: Int) {
         guard wants(feed), let source = RollinFeed.find(feed) else { return }
         let past = defaults.dictionary(forKey: "rollin.dismissed") as? [String: Double] ?? [:]
-        let open = chats.filter { chat in past[RollinStore.seal("\(feed)|\(chat.chat)")].map { chat.at.timeIntervalSince1970 > $0 + 1 } ?? true }
+        let kept = RollinStore.recent(chats)
+        let open = kept.filter { chat in past[RollinStore.seal("\(feed)|\(chat.chat)")].map { chat.at.timeIntervalSince1970 > $0 + 1 } ?? true }
         let added = bar.sync(source, chats: open)
-        note("rollin unread chats=\(chats.count) added=\(added) dismissedBefore=\(chats.count - open.count) archived=\(archived)")
+        note("rollin unread chats=\(chats.count) kept=\(kept.count) messages=\(kept.reduce(0) { $0 + $1.unread }) added=\(added) dismissedBefore=\(kept.count - open.count) archived=\(archived)")
     }
 
     func recall(_ thread: RollinThread) {

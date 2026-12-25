@@ -44,7 +44,9 @@ missing` (or `script error`), and the card shows only what arrived while Pocket 
 
 ## Unread chats
 `WebApp.sweep` runs `whatsAppUnread` 2 s after WhatsApp's unread count changes, a notification arrives or Rollin is turned
-on, and gives every unread, unarchived chat a dot without opening a bubble. The newest chats are dots from the right; the
+on, and gives unread, unarchived chats a dot without opening a bubble: only chats with a message in the past 5 days, newest
+first, up to 100 unread messages in total (`RollinStore.recent`; a chat that would pass 100 is skipped). The limit counts
+dismissed chats too, so dismissing one never brings in an older one. New messages always show, whatever the limit. The newest chats are dots from the right; the
 rest sit behind `+N`, which opens a list with **Dismiss all**. A dismissed chat stays away, also after a restart, until it
 has a newer message: `rollin.dismissed` keeps a hash of the chat id and the time, never the id or any text. A dot is not
 removed when the chat is read elsewhere.
