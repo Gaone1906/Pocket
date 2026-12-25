@@ -1,5 +1,5 @@
 import AppKit
-import QuartzCore
+import Combine
 import SwiftUI
 
 struct RollinFeed: Identifiable {
@@ -20,17 +20,33 @@ struct RollinFeed: Identifiable {
     static func find(_ id: String) -> RollinFeed? { all.first { $0.id == id } }
 }
 
-struct RollinItem {
+struct RollinMessage: Identifiable {
+    let id = UUID()
+    let text: String
+    let at: Date
+}
+
+struct RollinThread: Identifiable {
+    let id: String
     let feed: RollinFeed
-    let title: String
-    let body: String
-    var passes: Int
+    let name: String
+    var messages: [RollinMessage]
+
+    var latest: String { RollinStore.flatten(messages.last?.text ?? "", limit: 160) }
+    var count: String { messages.count == 1 ? "1 message" : "\(messages.count) messages" }
+    var initial: String? { name.first(where: \.isLetter).map { String($0).uppercased() } }
+
+    var tint: Color {
+        let palette: [UInt32] = [0x12793F, 0x2563A8, 0x8A3FA0, 0xB03A5B, 0x0F766E, 0xA8481A]
+        let sum = name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFFFF }
+        return Color(hex: palette[sum % palette.count])
+    }
 }
 
 final class RollinStore: ObservableObject {
     static let shared = RollinStore()
     let defaults = UserDefaults.standard
-    let ticker = RollinTicker()
+    let bar = RollinBar()
     var recent: [String: Date] = [:]
 
     @Published private(set) var present = false
@@ -39,7 +55,7 @@ final class RollinStore: ObservableObject {
             guard on != oldValue else { return }
             defaults.set(on, forKey: "rollin.on")
             note("rollin switched on=\(on)")
-            if !on { ticker.clear(reason: "switched off") }
+            if !on { bar.clear(reason: "switched off") }
             AppDelegate.shared.syncOtp()
         }
     }
@@ -58,7 +74,7 @@ final class RollinStore: ObservableObject {
         feeds[feed] = value
         defaults.set(value, forKey: "rollin.feed.\(feed)")
         note("rollin feed switched feed=\(feed) on=\(value)")
-        if !value { ticker.clear(feed: feed) }
+        if !value { bar.clear(feed: feed) }
         AppDelegate.shared.syncOtp()
     }
 
@@ -73,28 +89,43 @@ final class RollinStore: ObservableObject {
     func detach() {
         guard present else { return }
         present = false
-        ticker.clear(reason: "app disabled")
+        bar.clear(reason: "app disabled")
         note("rollin detached")
     }
 
     func push(_ feed: String, title: String, body: String) {
         guard wants(feed), let source = RollinFeed.find(feed) else { return }
         let title = RollinStore.flatten(title, limit: 60)
-        let body = RollinStore.flatten(body, limit: 160)
+        let body = String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(6000))
         guard !title.isEmpty || !body.isEmpty else { return }
         let key = "\(feed)|\(title)|\(body)"
         let now = Date()
         recent = recent.filter { now.timeIntervalSince($0.value) < 10 }
         if recent[key] != nil { return note("rollin skipped feed=\(feed) cause=repeat within 10s") }
         recent[key] = now
-        ticker.add(RollinItem(feed: source, title: title, body: body, passes: 2))
+        show(source, title: title, body: body)
+    }
+
+    func show(_ feed: RollinFeed, title: String, body: String) {
+        if feed.id == "otp" { bar.add(code: body) } else { bar.add(feed: feed, name: title.isEmpty ? feed.name : title, text: body) }
     }
 
     func sample() {
         guard present && on else { return }
-        ticker.add(RollinItem(feed: RollinFeed.all[0], title: "Rollin", body: "This is how a new WhatsApp message rolls by", passes: 1))
-        ticker.add(RollinItem(feed: RollinFeed.all[1], title: "Code", body: "482913", passes: 1))
-        note("rollin sample rolled")
+        let steps: [(Double, String, String, String)] = [
+            (0, "whatsapp", "Rohan", "Hey, I booked the show"),
+            (1.6, "whatsapp", "Rohan", "It starts at 7:40 and we have two seats in row H. Parking there fills up early, so let's take the metro and walk the last bit. I'll carry the snacks if you bring the tickets on your phone."),
+            (3, "otp", "Code", "482913"),
+            (3.6, "whatsapp", "Rohan", "Meet you at the gate?"),
+            (5, "whatsapp", "Aisha", "Dinner tonight?"),
+        ]
+        for (wait, id, title, body) in steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, self.wants(id), let feed = RollinFeed.find(id) else { return }
+                self.show(feed, title: title, body: body)
+            }
+        }
+        note("rollin sample shown")
     }
 
     static func flatten(_ text: String, limit: Int) -> String {
@@ -103,127 +134,152 @@ final class RollinStore: ObservableObject {
     }
 }
 
-final class RollinTicker {
-    let width: CGFloat = 320
-    let speed: CGFloat = 70
-    let gap: CGFloat = 64
+struct RollinSpot: Equatable {
+    enum Kind: Equatable {
+        case code
+        case live(String)
+        case dot(String)
+        case more([String])
+    }
+    let kind: Kind
+    let x: CGFloat
+    let width: CGFloat
+}
+
+final class RollinBar: ObservableObject {
+    static let widest: CGFloat = 320
+    static let gap: CGFloat = 6
+    static let slot: CGFloat = 10
+
+    @Published private(set) var threads: [RollinThread] = []
+    @Published private(set) var live: String?
+    @Published private(set) var code: String?
+    @Published private(set) var copied = false
+    @Published private(set) var room: CGFloat = RollinBar.widest
+
+    var pointer: () -> NSPoint = { NSEvent.mouseLocation }
+    var waiting: [String] = []
     var item: NSStatusItem?
-    var strip: NSView?
-    var runs: [Run] = []
-    var hideWork: DispatchWorkItem?
+    var card: Panel?
+    var cardIds: [String] = []
+    var clicks: [Any] = []
+    var liveWork: DispatchWorkItem?
+    var fitWork: DispatchWorkItem?
 
-    final class Run {
-        let layer: CALayer
-        let item: RollinItem
-        let start: CFTimeInterval
-        let x: CGFloat
-        let length: CGFloat
-        let speed: CGFloat
+    static func wide(_ text: String, _ weight: NSFont.Weight = .regular, digits: Bool = false) -> CGFloat {
+        let font = digits ? NSFont.monospacedDigitSystemFont(ofSize: 13, weight: weight) : NSFont.systemFont(ofSize: 13, weight: weight)
+        return ceil((text as NSString).size(withAttributes: [.font: font]).width) + 1
+    }
 
-        init(layer: CALayer, item: RollinItem, start: CFTimeInterval, x: CGFloat, length: CGFloat, speed: CGFloat) {
-            self.layer = layer
-            self.item = item
-            self.start = start
-            self.x = x
-            self.length = length
-            self.speed = speed
+    static func spaced(_ code: String) -> String {
+        code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code
+    }
+
+    static func nameWidth(_ name: String) -> CGFloat { min(wide(name, .semibold), 110) }
+
+    var codeLabel: String { copied ? "Copied" : "Code" }
+
+    var spots: [RollinSpot] {
+        var out: [RollinSpot] = []
+        var left: CGFloat = 0
+        if let code {
+            let width = 26 + RollinBar.wide(codeLabel) + 7 + RollinBar.wide(RollinBar.spaced(code), .semibold, digits: true) + RollinBar.slot
+            out.append(RollinSpot(kind: .code, x: 0, width: width))
+            left = width + 12
         }
-
-        func trailing(at time: CFTimeInterval) -> CGFloat { x - speed * CGFloat(time - start) + length }
-    }
-
-    func add(_ entry: RollinItem) {
-        guard let strip = ensureStrip(), let layer = strip.layer else { return }
-        hideWork?.cancel()
-        hideWork = nil
-        let scale = strip.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let appearance = item?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
-        let span = strip.bounds.width > 0 ? strip.bounds.width : width
-        let tall = strip.bounds.height > 0 ? strip.bounds.height : NSStatusBar.system.thickness
-        guard let picture = RollinTicker.render(entry, height: tall, scale: scale, appearance: appearance) else {
-            return note("rollin render failed feed=\(entry.feed.id)")
+        var right = room
+        if let thread = threads.first(where: { $0.id == live }) {
+            let text = thread.latest.isEmpty ? 0 : 7 + RollinBar.wide(thread.latest)
+            let width = min(26 + RollinBar.nameWidth(thread.name) + text + RollinBar.slot, max(right - left, 60))
+            right -= width
+            out.append(RollinSpot(kind: .live(thread.id), x: right, width: width))
+            right -= RollinBar.gap
         }
-        let now = CACurrentMediaTime()
-        let tail = runs.map { $0.trailing(at: now) }.max() ?? 0
-        let x = max(span, tail + gap)
-        let size = picture.size
-        let piece = CALayer()
-        piece.contents = picture.image
-        piece.contentsScale = scale
-        piece.anchorPoint = .zero
-        piece.bounds = CGRect(origin: .zero, size: size)
-        let y: CGFloat = 0
-        let end = CGPoint(x: -size.width, y: y)
-        let duration = CFTimeInterval((x + size.width) / speed)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        piece.position = end
-        layer.addSublayer(piece)
-        CATransaction.commit()
-        let slide = CABasicAnimation(keyPath: "position.x")
-        slide.fromValue = x
-        slide.toValue = end.x
-        slide.duration = duration
-        slide.timingFunction = CAMediaTimingFunction(name: .linear)
-        piece.add(slide, forKey: "roll")
-        let run = Run(layer: piece, item: entry, start: now, x: x, length: size.width, speed: speed)
-        runs.append(run)
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self, weak run] in
-            guard let self, let run else { return }
-            self.finish(run)
+        var rest = threads.filter { $0.id != live }
+        while let thread = rest.first {
+            let width = RollinBar.dot("\(thread.messages.count)")
+            let spare = rest.count > 1 ? RollinBar.more(rest.count - 1) + RollinBar.gap : 0
+            guard right - width - spare >= left else { break }
+            right -= width
+            out.append(RollinSpot(kind: .dot(thread.id), x: right, width: width))
+            right -= RollinBar.gap
+            rest.removeFirst()
         }
-        note("rollin rolling feed=\(entry.feed.id) chars=\(entry.title.count + entry.body.count) passesLeft=\(entry.passes) queued=\(runs.count) wait=\(Int((x - span) / speed))s")
-    }
-
-    func finish(_ run: Run) {
-        guard let index = runs.firstIndex(where: { $0 === run }) else { return }
-        runs.remove(at: index)
-        run.layer.removeFromSuperlayer()
-        var next = run.item
-        next.passes -= 1
-        if next.passes > 0, runs.count < 4, RollinStore.shared.wants(next.feed.id) { return add(next) }
-        if runs.isEmpty { scheduleHide() }
-    }
-
-    func scheduleHide() {
-        hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.runs.isEmpty else { return }
-            self.remove(reason: "idle")
+        if !rest.isEmpty {
+            let width = RollinBar.more(rest.count)
+            if right - width >= left { out.append(RollinSpot(kind: .more(rest.map(\.id)), x: right - width, width: width)) }
         }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        return out
     }
 
-    func clear(reason: String) {
-        guard item != nil || !runs.isEmpty else { return }
-        runs.forEach { $0.layer.removeFromSuperlayer() }
-        runs = []
-        remove(reason: reason)
+    static func dot(_ count: String) -> CGFloat { 24 + wide(count, .semibold, digits: true) + 8 }
+
+    static func more(_ count: Int) -> CGFloat { 16 + wide("+\(count)", .semibold, digits: true) }
+
+    func add(code value: String) {
+        code = value
+        copied = false
+        settle()
+        note("rollin code shown digits=\(value.count)")
     }
 
-    func clear(feed: String) {
-        let gone = runs.filter { $0.item.feed.id == feed }
-        guard !gone.isEmpty else { return }
-        gone.forEach { $0.layer.removeFromSuperlayer() }
-        runs.removeAll { $0.item.feed.id == feed }
-        note("rollin cleared feed=\(feed) removed=\(gone.count)")
-        if runs.isEmpty { scheduleHide() }
+    func add(feed: RollinFeed, name: String, text: String) {
+        let id = "\(feed.id)|\(name)"
+        let message = RollinMessage(text: text, at: Date())
+        if let index = threads.firstIndex(where: { $0.id == id }) {
+            threads[index].messages.append(message)
+            if threads[index].messages.count > 200 { threads[index].messages.removeFirst() }
+        } else {
+            threads.append(RollinThread(id: id, feed: feed, name: name, messages: [message]))
+        }
+        note("rollin message feed=\(feed.id) chars=\(text.count) inThread=\(threads.first { $0.id == id }?.messages.count ?? 0) threads=\(threads.count) waiting=\(waiting.count)")
+        if cardIds.contains(id) {
+            layoutCard()
+        } else if live == id {
+            hold()
+        } else if !waiting.contains(id) {
+            waiting.append(id)
+            if live == nil { advance() }
+        }
+        settle()
     }
 
-    func remove(reason: String) {
-        hideWork?.cancel()
-        hideWork = nil
-        guard let item else { return }
-        NSStatusBar.system.removeStatusItem(item)
-        self.item = nil
-        strip = nil
-        note("rollin hidden reason=\(reason)")
+    func advance() {
+        liveWork?.cancel()
+        live = waiting.isEmpty ? nil : waiting.removeFirst()
+        if live != nil { hold() }
+        settle()
     }
 
-    func ensureStrip() -> NSView? {
-        if let strip { return strip }
-        let item = NSStatusBar.system.statusItem(withLength: width)
+    func hold() {
+        liveWork?.cancel()
+        let letters = threads.first { $0.id == live }?.latest.count ?? 0
+        let seconds = waiting.count > 2 ? 2.5 : min(max(Double(letters) * 0.06, 3), 6)
+        let work = DispatchWorkItem { [weak self] in self?.advance() }
+        liveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    func settle() {
+        fitWork?.cancel()
+        fitWork = nil
+        guard code != nil || !threads.isEmpty else { return remove(reason: "empty") }
+        guard let item = ensureItem() else { return }
+        let total = threads.reduce(0) { $0 + $1.messages.count }
+        item.button?.setAccessibilityLabel("Rollin, messages: \(total)\(code == nil ? "" : ", one code")")
+        let target = code != nil ? room : ceil(room - (spots.map(\.x).min() ?? 0))
+        if target >= item.length {
+            item.length = target
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.item?.length = target }
+        fitWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    func ensureItem() -> NSStatusItem? {
+        if let item { return item }
+        let item = NSStatusBar.system.statusItem(withLength: 60)
         guard let button = item.button else {
             NSStatusBar.system.removeStatusItem(item)
             note("rollin unavailable cause=no status button")
@@ -231,80 +287,320 @@ final class RollinTicker {
         }
         button.title = ""
         button.image = nil
-        button.isEnabled = false
+        button.target = self
+        button.action = #selector(clicked)
+        (button.cell as? NSButtonCell)?.highlightsBy = []
         button.setAccessibilityLabel("Rollin")
-        let strip = RollinStrip(frame: button.bounds)
-        strip.autoresizingMask = [.width, .height]
-        strip.wantsLayer = true
-        strip.layer?.masksToBounds = true
-        let fade = CAGradientLayer()
-        fade.startPoint = CGPoint(x: 0, y: 0.5)
-        fade.endPoint = CGPoint(x: 1, y: 0.5)
-        fade.colors = [NSColor.clear.cgColor, NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
-        let edge = NSNumber(value: Double(14 / width))
-        fade.locations = [0, edge, NSNumber(value: 1 - edge.doubleValue), 1]
-        fade.frame = strip.bounds
-        strip.layer?.mask = fade
-        button.addSubview(strip)
+        let host = RollinBarHost(rootView: RollinBarView(bar: self))
+        host.sizingOptions = []
+        host.frame = button.bounds
+        host.autoresizingMask = [.width, .height]
+        button.addSubview(host)
         self.item = item
-        self.strip = strip
-        note("rollin shown width=\(Int(width)) height=\(Int(button.bounds.height))")
-        return strip
+        DispatchQueue.main.async { [weak self] in self?.measure() }
+        note("rollin shown height=\(Int(button.bounds.height))")
+        return item
     }
 
-    struct Picture {
-        let image: CGImage
-        let size: CGSize
+    func measure() {
+        guard let window = item?.button?.window, let screen = window.screen, let area = screen.auxiliaryTopRightArea else { return }
+        let space = window.frame.maxX - area.minX - 8
+        guard space >= 200 else { return note("rollin room kept space=\(Int(space))") }
+        let next = min(RollinBar.widest, space.rounded(.down))
+        guard next != room else { return }
+        room = next
+        settle()
+        note("rollin room=\(Int(next))")
     }
 
-    static func render(_ entry: RollinItem, height: CGFloat, scale: CGFloat, appearance: NSAppearance) -> Picture? {
-        var ink = NSColor.labelColor
-        var soft = NSColor.secondaryLabelColor
-        appearance.performAsCurrentDrawingAppearance {
-            ink = NSColor.labelColor.usingColorSpace(.sRGB) ?? .black
-            soft = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) ?? .darkGray
+    func remove(reason: String) {
+        fitWork?.cancel()
+        fitWork = nil
+        closeCard()
+        guard let item else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        self.item = nil
+        note("rollin hidden reason=\(reason)")
+    }
+
+    func clear(reason: String) {
+        liveWork?.cancel()
+        threads = []
+        waiting = []
+        live = nil
+        code = nil
+        remove(reason: reason)
+    }
+
+    func clear(feed: String) {
+        if feed == "otp" { code = nil }
+        drop(threads.filter { $0.feed.id == feed }.map(\.id), reason: "feed off")
+    }
+
+    func dismiss(_ id: String) { drop([id], reason: "dismissed") }
+
+    func drop(_ ids: [String], reason: String) {
+        let count = threads.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.messages.count }
+        threads.removeAll { ids.contains($0.id) }
+        waiting.removeAll { ids.contains($0) }
+        cardIds.removeAll { ids.contains($0) }
+        note("rollin cleared reason=\(reason) messages=\(count) threads=\(threads.count)")
+        if cardIds.isEmpty { closeCard() } else { layoutCard() }
+        if let live, ids.contains(live) { advance() } else { settle() }
+    }
+
+    @objc func clicked() {
+        guard let button = item?.button, let window = NSApp.currentEvent?.window ?? button.window else { return }
+        let edge = window.frame.maxX - (window.frame.width - button.bounds.width) / 2
+        press(at: room - (edge - pointer().x))
+    }
+
+    func press(at x: CGFloat) {
+        guard let spot = spots.first(where: { x >= $0.x - 3 && x < $0.x + $0.width + 3 }) else { return closeCard() }
+        switch spot.kind {
+        case .code: copyCode()
+        case .live(let id), .dot(let id): toggleCard([id], under: spot)
+        case .more(let ids): toggleCard(ids, under: spot)
         }
-        let tall = max(height, 18)
-        let probe = NSFont.systemFont(ofSize: 100, weight: .heavy, width: .condensed)
-        let size = (tall * 0.64 / (probe.capHeight / 100)).rounded(.down)
-        let code = entry.feed.id == "otp"
-        let titleFont = NSFont.systemFont(ofSize: size, weight: .heavy, width: .condensed)
-        let bodyFont = code ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .heavy) : NSFont.systemFont(ofSize: size, weight: .semibold, width: .condensed)
-        let locale = Locale(identifier: "en_US")
-        let line = NSMutableAttributedString(string: entry.title.uppercased(with: locale), attributes: [.font: titleFont, .foregroundColor: ink, .kern: size * 0.02])
-        if !entry.body.isEmpty {
-            if !entry.title.isEmpty { line.append(NSAttributedString(string: "   ", attributes: [.font: bodyFont])) }
-            line.append(NSAttributedString(string: entry.body.uppercased(with: locale), attributes: [.font: bodyFont, .foregroundColor: code ? ink : soft, .kern: size * 0.02]))
+    }
+
+    func copyCode() {
+        guard let value = code, !copied else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copied = true
+        note("rollin code copied digits=\(value.count)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
+            guard let self, self.copied else { return }
+            self.copied = false
+            self.code = nil
+            self.settle()
         }
-        let dot = (titleFont.capHeight * 0.55).rounded()
-        let lead = dot + (size * 0.4).rounded()
-        let text = line.size()
-        let box = CGSize(width: ceil(lead + text.width + 2), height: ceil(tall))
-        let baseline = ((box.height - titleFont.capHeight) / 2).rounded()
-        let pixelsWide = Int(ceil(box.width * scale)), pixelsHigh = Int(ceil(box.height * scale))
-        guard pixelsWide > 0, pixelsHigh > 0,
-              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixelsWide, pixelsHigh: pixelsHigh, bitsPerSample: 8, samplesPerPixel: 4,
-                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-        rep.size = box
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = context
-        entry.feed.tint.setFill()
-        NSBezierPath(ovalIn: NSRect(x: 1, y: baseline + (titleFont.capHeight - dot) / 2, width: dot, height: dot)).fill()
-        line.draw(at: NSPoint(x: lead, y: baseline + titleFont.descender))
-        NSGraphicsContext.restoreGraphicsState()
-        guard let image = rep.cgImage else { return nil }
-        return Picture(image: image, size: box)
+    }
+
+    func toggleCard(_ ids: [String], under spot: RollinSpot) {
+        if cardIds == ids { return closeCard() }
+        closeCard()
+        cardIds = ids
+        waiting.removeAll { ids.contains($0) }
+        if let live, ids.contains(live) { advance() }
+        layoutCard()
+        watchClicks()
+        note("rollin card opened threads=\(ids.count) messages=\(threads.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.messages.count })")
+    }
+
+    func layoutCard() {
+        let shown = threads.filter { cardIds.contains($0.id) }
+        guard !shown.isEmpty, let button = item?.button, let window = button.window else { return closeCard() }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let bounds = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        let theme = BoardThemeStore.shared.theme
+        let full = NSHostingView(rootView: RollinCard(threads: shown, theme: theme, scrolls: false) { _ in }).fittingSize.height
+        let most = min(460, bounds.height - 40)
+        let size = NSSize(width: RollinCard.width, height: min(full, most))
+        let card = self.card ?? makeCard()
+        self.card = card
+        let host = RollinCardHost(rootView: RollinCard(threads: shown, theme: theme, scrolls: full > most) { [weak self] id in self?.dismiss(id) })
+        host.sizingOptions = []
+        host.appearance = theme.appearance
+        card.contentView = host
+        let x = min(max(anchor.maxX - size.width, bounds.minX + 8), bounds.maxX - size.width - 8)
+        card.setFrame(NSRect(x: x, y: anchor.minY - 6 - size.height, width: size.width, height: size.height), display: true)
+        card.invalidateShadow()
+        card.orderFrontRegardless()
+    }
+
+    func makeCard() -> Panel {
+        let card = Panel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
+        card.level = .statusBar
+        card.isOpaque = false
+        card.backgroundColor = .clear
+        card.hasShadow = true
+        card.hidesOnDeactivate = false
+        card.isReleasedWhenClosed = false
+        card.becomesKeyOnlyIfNeeded = true
+        card.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        card.onEscape = { [weak self] in self?.closeCard() }
+        return card
+    }
+
+    func watchClicks() {
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        if let far = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in self?.closeCard() }) { clicks.append(far) }
+        if let near = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard let self else { return event }
+            if event.window !== self.card, event.window !== self.item?.button?.window { self.closeCard() }
+            return event
+        }) { clicks.append(near) }
+    }
+
+    func closeCard() {
+        clicks.forEach(NSEvent.removeMonitor)
+        clicks = []
+        cardIds = []
+        card?.orderOut(nil)
+        card = nil
     }
 }
 
-final class RollinStrip: NSView {
-    override func setFrameSize(_ size: NSSize) {
-        super.setFrameSize(size)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.mask?.frame = bounds
-        CATransaction.commit()
+final class RollinBarHost: NSHostingView<RollinBarView> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+final class RollinCardHost: NSHostingView<RollinCard> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+struct RollinAvatar: View {
+    let letter: String?
+    let tint: Color
+
+    var body: some View {
+        Circle().fill(tint).frame(width: 16, height: 16).overlay {
+            if let letter {
+                Text(letter).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+            } else {
+                Image(systemName: "person.fill").font(.system(size: 8)).foregroundStyle(.white)
+            }
+        }
+    }
+}
+
+struct RollinBarView: View {
+    @ObservedObject var bar: RollinBar
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    struct Pill: Identifiable {
+        let id: String
+        let spot: RollinSpot
+    }
+
+    var pills: [Pill] {
+        bar.spots.map { spot in
+            switch spot.kind {
+            case .code: Pill(id: "code", spot: spot)
+            case .live(let id), .dot(let id): Pill(id: id, spot: spot)
+            case .more: Pill(id: "more", spot: spot)
+            }
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(pills) { pill in
+                content(pill.spot.kind)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .frame(width: pill.spot.width, height: 22, alignment: .leading)
+                    .background(Color.primary.opacity(0.13))
+                    .clipShape(Capsule())
+                    .offset(x: pill.spot.x)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: bar.room, height: 22, alignment: .topLeading)
+        .animation(still ? nil : .timingCurve(0.3, 0.9, 0.3, 1, duration: 0.45), value: bar.spots)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder func content(_ kind: RollinSpot.Kind) -> some View {
+        switch kind {
+        case .code:
+            HStack(spacing: 7) {
+                RollinAvatar(letter: "#", tint: Color(hex: 0x8F5608))
+                Text(bar.codeLabel).fixedSize()
+                Text(RollinBar.spaced(bar.code ?? "")).fontWeight(.semibold).monospacedDigit().fixedSize()
+            }
+            .padding(.leading, 3)
+        case .live(let id), .dot(let id):
+            if let thread = bar.threads.first(where: { $0.id == id }) {
+                HStack(spacing: kind == .live(id) ? 7 : 5) {
+                    RollinAvatar(letter: thread.initial, tint: thread.tint)
+                    if kind == .live(id) {
+                        Text(thread.name).fontWeight(.semibold).frame(width: RollinBar.nameWidth(thread.name), alignment: .leading)
+                        Text(thread.latest).padding(.trailing, RollinBar.slot)
+                    } else {
+                        Text("\(thread.messages.count)").fontWeight(.semibold).monospacedDigit().fixedSize()
+                    }
+                }
+                .padding(.leading, 3)
+            }
+        case .more(let ids):
+            Text("+\(ids.count)").fontWeight(.semibold).monospacedDigit().fixedSize().frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct RollinCard: View {
+    static let width: CGFloat = 320
+    let threads: [RollinThread]
+    let theme: BoardTheme
+    let scrolls: Bool
+    let dismiss: (String) -> Void
+
+    var body: some View {
+        Group {
+            if scrolls {
+                ScrollView { list }.defaultScrollAnchor(threads.count == 1 ? .bottom : .top)
+            } else {
+                list
+            }
+        }
+        .frame(width: RollinCard.width)
+        .background(theme.backdrop)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line, lineWidth: 1))
+        .environment(\.colorScheme, theme.colorScheme)
+    }
+
+    var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                if index > 0 { Rectangle().fill(theme.line).frame(height: 1) }
+                section(thread)
+            }
+        }
+        .frame(width: RollinCard.width)
+    }
+
+    func section(_ thread: RollinThread) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                RollinAvatar(letter: thread.initial, tint: thread.tint)
+                Text(thread.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                Spacer(minLength: 8)
+                Text(thread.count).font(.system(size: 11)).foregroundStyle(theme.muted).fixedSize()
+            }
+            ForEach(thread.messages) { message in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(message.text.isEmpty ? "New message" : message.text)
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(message.at, format: .dateTime.hour().minute())
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.muted)
+                        .fixedSize()
+                }
+            }
+            HStack {
+                Spacer()
+                Button { dismiss(thread.id) } label: {
+                    Text("Dismiss")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.accentInkStyle)
+                        .padding(.horizontal, 14)
+                        .frame(height: 26)
+                        .background(Capsule().fill(theme.accent.opacity(theme.isDark ? 0.2 : 0.16)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
     }
 }
 
@@ -336,7 +632,7 @@ private struct RollinView: View {
                 Text("Rollin")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(theme.ink)
-                Text("New notifications roll across the menu bar")
+                Text("New notifications wait in the menu bar")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.muted)
             }
@@ -365,7 +661,7 @@ private struct RollinView: View {
                 Button {
                     store.sample()
                 } label: {
-                    Text("Roll a sample")
+                    Text("Show a sample")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.accentInkStyle)
                         .padding(.horizontal, 14)

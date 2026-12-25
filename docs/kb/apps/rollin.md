@@ -1,38 +1,42 @@
 # Rollin
 
 ## What it is
-A hidden ticker. New WhatsApp messages and one-time codes roll right to left across the menu bar, like a stock ticker,
-and the strip disappears once the last one has rolled off. The strip can't be clicked; it is only there to be read.
+New WhatsApp messages and one-time codes as small bubbles in the menu bar. Messages from one person are bunched together
+and wait until they are dismissed; the menu-bar item disappears once nothing is left.
 
 - **Catalog:** `id: "rollin"`, symbol `chart.line.uptrend.xyaxis`, no shortcut, `shelf: "Experimental"`. When an
   existing setup first sees it, `Layout.home` puts it on the user's shelf named Experimental (any case) instead of
   Unorganized; without that shelf it stays in Unorganized.
 - **Dropdown:** open it from its shelf. Fixed 340×330, Pocket theme. A master **Rollin** switch, then an **Apps** card
-  with one switch per feed (WhatsApp, One-time codes), and **Roll a sample**, which rolls a test message and code.
-- **Ticker:** its own `NSStatusItem`, 320 pt wide, made on the first item and removed 1.5 s after the strip empties.
-  Everything is upper case, in heavy condensed SF sized so capitals fill 64% of the menu bar's height: a coloured
-  dot, the sender, then the text in the secondary colour (a code in heavy monospaced digits). Items move at 70 pt/s
-  with a 64 pt gap, each passes twice (once for the sample), and a pass is not repeated while 4 or more are queued. The
-  edges fade over 14 pt. Each item is drawn once to a bitmap the height of the menu bar in its
-  appearance and moved by a Core Animation slide, so a rolling strip costs no CPU per frame.
+  with one switch per feed (WhatsApp, One-time codes), and **Show a sample**, which plays four messages and a code.
+- **Bar:** its own `NSStatusItem`, at most 320 pt wide and never past the notch (`measure`). Codes sit at the left end and
+  messages at the right end, so they never share space. The item is only as wide as its bubbles, or full width while a
+  code waits. Text is 13 pt system font on a 22 pt pill in the label colour at 13%.
+- **Messages:** a new one opens as a live bubble (avatar, name, newest text) for 3 to 6 s, then folds into a dot with a
+  count, one per sender. One live bubble at a time; other senders queue. Dots that don't fit share a `+N` chip.
+- **Card:** clicking a bubble, dot or `+N` opens a card with every full message and its time, and a **Dismiss** button per
+  sender. Clicking the dot again, elsewhere or Escape only closes the card. It follows the Pocket theme and scrolls past 460 pt.
+- **Codes:** the newest code waits until clicked, which copies it, says Copied and removes it.
+- Waiting messages live in memory only, so they are gone after Pocket quits. Reduce Motion turns the animation off.
 
 ## Feeds
 | Feed | Source | Notes |
 | --- | --- | --- |
-| `whatsapp` | `WebApp.userContentController`, after Pocket posts the WhatsApp notification | Not rolled while the WhatsApp panel is open and focused, the same rule as notifications. Needs WhatsApp turned on in Pocket. |
-| `otp` | `OtpWatcher.show` (Messages via `chat.db`, and Gmail accounts from `MailWatcher`) | `syncOtp` runs the watcher when the One-time codes setting is on **or** Rollin wants codes. With the setting off, the green click-to-copy code is not shown; the code only rolls. Messages needs Full Disk Access, as before. |
+| `whatsapp` | `WebApp.userContentController`, after Pocket posts the WhatsApp notification | Not shown while the WhatsApp panel is open and focused, the same rule as notifications. Needs WhatsApp turned on in Pocket. |
+| `otp` | `OtpWatcher.show` (Messages via `chat.db`, and Gmail accounts from `MailWatcher`) | `syncOtp` runs the watcher when the One-time codes setting is on **or** Rollin wants codes. While Rollin shows codes, the separate green click-to-copy code is not shown. Messages needs Full Disk Access, as before. |
 
-Text is flattened to one line (title 60, body 160 characters). The same feed, title and body within 10 s roll once.
+Names are cut at 60 characters and messages at 6000; the bubble shows one line, the card the full text. The same feed, title and body within 10 s show once.
+A sender is a feed plus the notification title, so a group chat is one bunch.
 To add a feed, give it a `RollinFeed.all` row and call `RollinStore.shared.push("<id>", title:, body:)` where it arrives.
 
 ## Settings
 UserDefaults: `rollin.on` (master, default on) and `rollin.feed.<id>` (default on). Turning Rollin or a feed off clears
-what is rolling for it. Turning the app off in setup removes the strip and stops feeding it.
+what is waiting for it. Turning the app off in setup removes the strip and stops feeding it.
 
 ## Files
-All in `Sources/Pocket/RollinApp.swift`: `RollinFeed`, `RollinItem`, `RollinStore` (settings, `push`, `sample`, `wants`),
-`RollinTicker` (status item, layers, `render`), `RollinStrip`, `RollinApp`, `RollinView`.
+All in `Sources/Pocket/RollinApp.swift`: `RollinFeed`, `RollinMessage`, `RollinThread`, `RollinStore` (settings, `push`,
+`sample`, `wants`), `RollinBar` (state, `spots` layout, status item, card), `RollinBarView`, `RollinCard`, `RollinApp`, `RollinView`.
 
 ## Logs
-`rollin attached|detached|switched|feed switched|shown|rolling|cleared|hidden|skipped`. Message text is never logged,
-only the feed, length and queue.
+`rollin attached|detached|switched|feed switched|shown|room|message|code shown|code copied|card opened|cleared|hidden|skipped`.
+Message text is never logged, only the feed, length and counts.
