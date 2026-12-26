@@ -251,6 +251,12 @@ that certificate. `WebKey.swift` passes it to WebKit through `_webCryptoMasterKe
 hidden and WebKit asks the keychain itself. Never return an empty or different key: WhatsApp would be signed out. Never run
 another app under Pocket's bundle id, since it triggers the same prompts.
 
+Web pages can leave a Web Audio channel open while silent, which holds the speaker, blocks idle sleep and keeps `coreaudiod`
+busy (WhatsApp does). `WebQuiet.swift` rests a channel after 10 s of silence and wakes it before any sound; it never rests
+while a microphone, call stream or media element feeding it is live, and the page keeps seeing `running`. Every 5 minutes
+`pocket page load app=<id> state={contexts, running, parked, players, animations}` logs counts only. Check who holds the
+speaker with `pmset -g assertions`.
+
 TCC grants are tied to the code signature. With an ad hoc signature (no Apple Development identity), each rebuild is
 a new identity and macOS may ask again; set `POCKET_SIGN_IDENTITY` to keep grants. A scratch bundle with a different
 bundle id gets its own (empty) grants.
