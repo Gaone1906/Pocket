@@ -102,7 +102,7 @@ let catalog: [AppSpec] = [
             glyph: nil, hotKey: nil, web: nil),
     AppSpec(id: "warp", name: "WARP", summary: "Turns Cloudflare WARP on or off with one click", symbol: "cloud.fill",
             glyph: nil, hotKey: nil, web: nil, needs: { WarpTool.installed }),
-    AppSpec(id: "rollin", name: "Rollin", summary: "Rolls new WhatsApp messages and one-time codes across the menu bar like a stock ticker", symbol: "chart.line.uptrend.xyaxis",
+    AppSpec(id: "rollin", name: "Rollin", summary: "Keeps new WhatsApp messages and one-time codes as small bubbles in the menu bar until you dismiss them", symbol: "chart.line.uptrend.xyaxis",
             glyph: nil, hotKey: nil, web: nil, shelf: "Experimental"),
     AppSpec(id: "preparo", name: "Sol", summary: "Opens Sol, your exam practice app, in Ardia", symbol: "graduationcap.fill",
             glyph: Glyphs.sol, hotKey: UInt32(kVK_ANSI_9), web: nil, link: URL(string: "http://localhost:8960/")!, browser: "com.ardia.browser"),

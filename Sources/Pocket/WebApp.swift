@@ -103,6 +103,8 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
     var titleWatch: NSKeyValueObservation?
     var choosingFile = false
     var healthTimer: Timer?
+    var sweepWork: DispatchWorkItem?
+    var loading = false
     var unloadWork: DispatchWorkItem?
     var popups: [ObjectIdentifier: (view: WKWebView, window: NSWindow)] = [:]
     var unread = 0 {
@@ -128,7 +130,26 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
         load(reason: "startup")
     }
 
+    static let keySelector = NSSelectorFromString("_webCryptoMasterKeyForWebView:")
+
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == WebApp.keySelector { return WebKey.shared.data != nil }
+        return super.responds(to: selector)
+    }
+
+    @objc(_webCryptoMasterKeyForWebView:) func webCryptoMasterKey(for webView: WKWebView) -> NSData? { WebKey.shared.data as NSData? }
+
     func load(reason: String) {
+        guard web == nil, !loading else { return }
+        loading = true
+        WebKey.shared.prepare { [weak self] in
+            guard let self, self.loading else { return }
+            self.loading = false
+            self.open(reason: reason)
+        }
+    }
+
+    func open(reason: String) {
         guard web == nil else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: site.store)
@@ -143,6 +164,7 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
             }
         }
         config.userContentController.addUserScript(WKUserScript(source: mediaScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: quietScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         if let disguise = site.disguise {
             config.userContentController.addUserScript(WKUserScript(source: disguise, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
@@ -166,6 +188,7 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
         web.uiDelegate = self
         titleWatch = web.observe(\.title, options: [.new]) { [weak self] view, _ in
             self?.unread = WebApp.unreadCount(view.title ?? "")
+            self?.sweepSoon()
         }
         container.addSubview(web)
         self.web = web
@@ -179,6 +202,7 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
     func prepare(_ web: WKWebView) {}
 
     func unload(reason: String) {
+        loading = false
         guard let web else { return }
         healthTimer?.invalidate()
         healthTimer = nil
@@ -209,6 +233,10 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
             guard let error else { return }
             note("pocket health failed app=\(self.spec.id) cause=\(error.localizedDescription); reloading")
             self.web?.load(URLRequest(url: self.site.url))
+        }
+        web.evaluateJavaScript(quietProbe) { [weak self] state, _ in
+            guard let self, let state = state as? String else { return }
+            note("pocket page load app=\(self.spec.id) state=\(state)")
         }
         checkPlayer(reason: "health")
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
@@ -508,6 +536,45 @@ class WebApp: PocketApp, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHand
             if let error { note("pocket notification failed app=\(id) cause=\(error.localizedDescription)") }
         }
         note("pocket notification posted app=\(spec.id) bodyChars=\(content.body.count)")
-        RollinStore.shared.push(spec.id, title: content.title, body: content.body)
+        RollinStore.shared.push(spec.id, title: content.title, body: content.body, tag: body["tag"] ?? "")
+        sweepSoon()
+    }
+
+    func sweepSoon() {
+        guard spec.id == "whatsapp" else { return }
+        sweepWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.sweep() }
+        sweepWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    func sweep() {
+        guard RollinStore.shared.wants(spec.id), let web else { return }
+        web.callAsyncJavaScript(whatsAppUnread, arguments: [:], in: nil, in: .page) { [id = spec.id] result in
+            guard case .success(let value) = result, let answer = value as? [String: Any], let raw = answer["chats"] as? [[String: Any]] else {
+                var cause = "unreadable answer"
+                if case .success(let value) = result, let problem = (value as? [String: Any])?["problem"] as? String { cause = problem }
+                if case .failure(let error) = result { cause = "script error code=\((error as NSError).code)" }
+                return note("rollin unread failed cause=\(cause)")
+            }
+            RollinStore.shared.sync(id, chats: raw.compactMap(RollinUnread.init(raw:)), archived: answer["archived"] as? Int ?? 0)
+        }
+    }
+
+    func recall(tag: String, count: Int, done: @escaping ([RollinLine], Int) -> Void) {
+        guard spec.id == "whatsapp", let web else { return }
+        let began = Date()
+        web.callAsyncJavaScript(whatsAppRecall, arguments: ["tag": tag, "count": count], in: nil, in: .page) { result in
+            let took = Int(Date().timeIntervalSince(began) * 1000)
+            guard case .success(let value) = result, let answer = value as? [String: Any], let raw = answer["messages"] as? [[String: Any]] else {
+                var cause = "unreadable answer"
+                if case .success(let value) = result, let problem = (value as? [String: Any])?["problem"] as? String { cause = problem }
+                if case .failure(let error) = result { cause = "script error code=\((error as NSError).code)" }
+                return note("rollin recall failed cause=\(cause) ms=\(took)")
+            }
+            let lines = raw.compactMap(RollinLine.init(raw:))
+            note("rollin recall found=\(lines.count) mine=\(lines.filter(\.mine).count) unread=\(answer["unread"] as? Int ?? 0) ms=\(took)")
+            if !lines.isEmpty { done(lines, answer["unread"] as? Int ?? 0) }
+        }
     }
 }

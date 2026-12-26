@@ -34,7 +34,7 @@ cd "$S/pocket" && swift build
 
 zsh, `set -euo pipefail`. Steps:
 1. `root` = repo root; `app` = `${POCKET_APP_DIR:-$HOME/Applications}/Pocket.app`.
-2. Identity = `POCKET_SIGN_IDENTITY`, else the first `Apple Development` identity from
+2. Identity = `POCKET_SIGN_IDENTITY`, else (after the next one) `Pocket Local Signing` if the keychain has it, else ad hoc. Before those, the first `Apple Development` identity from
    `security find-identity -v -p codesigning`, else `-` (ad hoc).
 3. `swift build -c release`; binary from `--show-bin-path`.
 4. `pkill -x Pocket` then `sleep 1` (**kills any running Pocket, whichever copy**; SIGTERM, which Pocket handles by
@@ -242,6 +242,20 @@ is through runtime TCC prompts or user settings:
 | Global hotkeys | all shortcuts | Carbon `RegisterEventHotKey`; no Accessibility permission needed |
 | Loopback server | Ignis API on 127.0.0.1:8977 | none (loopback only) |
 | `gh` auth | git data sync | `gh auth token -u <pocket.backup.githubUser>`; never prompts |
+
+WebKit keeps the key that protects web logins (WhatsApp) in the keychain item `Pocket WebCrypto Master Key`. For a build with
+no Apple team, macOS ties access to that exact build, so every reinstall would prompt. With `Pocket Local Signing`,
+`install.sh` also installs `$ROOT/Helpers/PocketKey` (source `Helpers/PocketKey.swift`), rebuilt only when its source or the
+certificate changes. It is approved once (Always Allow) and gives the key only to a parent process signed as Pocket with
+that certificate. `WebKey.swift` passes it to WebKit through `_webCryptoMasterKeyForWebView:`; without a key that method is
+hidden and WebKit asks the keychain itself. Never return an empty or different key: WhatsApp would be signed out. Never run
+another app under Pocket's bundle id, since it triggers the same prompts.
+
+Web pages can leave a Web Audio channel open while silent, which holds the speaker, blocks idle sleep and keeps `coreaudiod`
+busy (WhatsApp does). `WebQuiet.swift` rests a channel after 10 s of silence and wakes it before any sound; it never rests
+while a microphone, call stream or media element feeding it is live, and the page keeps seeing `running`. Every 5 minutes
+`pocket page load app=<id> state={contexts, running, parked, players, animations}` logs counts only. Check who holds the
+speaker with `pmset -g assertions`.
 
 TCC grants are tied to the code signature. With an ad hoc signature (no Apple Development identity), each rebuild is
 a new identity and macOS may ask again; set `POCKET_SIGN_IDENTITY` to keep grants. A scratch bundle with a different

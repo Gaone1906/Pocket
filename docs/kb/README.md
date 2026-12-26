@@ -31,7 +31,7 @@ This knowledge base is the full context for agents working on Pocket, a macOS me
 | Downloader (aria2, percentage in the menu bar) | ⌥- | [apps/downloader.md](apps/downloader.md) |
 | System Stats | none | [apps/stats.md](apps/stats.md) |
 | WARP | none | [apps/warp.md](apps/warp.md) |
-| Rollin (hidden menu-bar ticker for WhatsApp messages and codes) | none | [apps/rollin.md](apps/rollin.md) |
+| Rollin (menu-bar bubbles for WhatsApp messages and codes) | none | [apps/rollin.md](apps/rollin.md) |
 | Matinee (District ticket hunter) | none | [apps/matinee.md](apps/matinee.md) |
 
 Shortcuts are the defaults from `Catalog.swift`. The user can rebind them, or add more per app, in Pocket Settings → Shortcuts (or in setup).
